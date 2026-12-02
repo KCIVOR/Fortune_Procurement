@@ -12,6 +12,7 @@ import {
   fetchRfqDetail,
   buildQuoteMatrix,
   assignSuppliers,
+  setRfqSupplierItems,
   addExternalVendorToRfq,
   removeExternalVendorFromRfq,
   submitSupplierQuotation,
@@ -48,6 +49,8 @@ import DetailTitleRow from '@/components/shared/DetailTitleRow';
 import DetailInfoField from '@/components/shared/DetailInfoField';
 import type { FilterConfig } from '@/components/shared/FilterBar.types';
 import AssignSuppliersModal from '@/components/canvassing/AssignSuppliersModal';
+import EditSupplierItemsModal from '@/components/canvassing/EditSupplierItemsModal';
+import { findUncoveredItems } from '@/lib/rfq-item-scope';
 import { toast } from 'sonner';
 import { formatRfqForViber } from '@/lib/viber-utils';
 import { db } from '@/lib/supabase';
@@ -96,6 +99,13 @@ export default function RfqDetailPage() {
   // Supplier assignment panel
   const [assigning, setAssigning]       = useState(false);
   const [selectedIds, setSelectedIds]   = useState<Set<string>>(new Set());
+  // Per-item invitation: which items the suppliers ticked in this assign round are invited for.
+  const [itemScopeMode, setItemScopeMode] = useState<'all' | 'selected'>('all');
+  const [scopeItemIds, setScopeItemIds]   = useState<Set<string>>(new Set());
+  // "Edit items" modal for a supplier already on the RFQ.
+  const [editItemsFor, setEditItemsFor] = useState<{ rfqSupplierId: string; name: string } | null>(null);
+  const [editItemsBusy, setEditItemsBusy]   = useState(false);
+  const [editItemsError, setEditItemsError] = useState('');
   const [supplierSearch, setSupplierSearch] = useState('');
   const [appliedSupplierSearch, setAppliedSupplierSearch] = useState('');
   const [accreditationFilter, setAccreditationFilter] = useState('all');
@@ -362,12 +372,16 @@ export default function RfqDetailPage() {
     setSupplyTypeFilter(defaultSupplyType);
     setAppliedSupplyTypeFilter(defaultSupplyType);
     setSupplierPage(1);
+    setItemScopeMode('all');
+    setScopeItemIds(new Set());
     setAssigning(true);
   };
 
   const closeAssignModal = () => {
     setAssigning(false);
     setSelectedIds(new Set());
+    setItemScopeMode('all');
+    setScopeItemIds(new Set());
     setSupplierSearch('');
     setAppliedSupplierSearch('');
     setAccreditationFilter('all');
@@ -407,7 +421,12 @@ export default function RfqDetailPage() {
     setWorking(true);
     setActionError('');
     try {
-      await assignSuppliers(rfq.id, Array.from(selectedIds), allSuppliers, profile);
+      // Per-item invitation: every supplier ticked in this round gets the same item choice.
+      const itemScopeBySupplier: Record<string, string[]> = {};
+      if (items.length > 1 && itemScopeMode === 'selected') {
+        for (const sid of Array.from(selectedIds)) itemScopeBySupplier[sid] = Array.from(scopeItemIds);
+      }
+      await assignSuppliers(rfq.id, Array.from(selectedIds), allSuppliers, profile, itemScopeBySupplier);
       closeAssignModal();
       setLoading(true);
       load();
@@ -417,6 +436,26 @@ export default function RfqDetailPage() {
       setWorking(false);
     }
   };
+
+  const handleSaveSupplierItems = async (scope: 'all' | 'selected', itemIds: string[]) => {
+    if (!canManageRfq || !editItemsFor) return;
+    setEditItemsBusy(true);
+    setEditItemsError('');
+    try {
+      await setRfqSupplierItems(editItemsFor.rfqSupplierId, scope, itemIds);
+      setEditItemsFor(null);
+      setLoading(true);
+      load();
+    } catch (e: any) {
+      setEditItemsError(e.message ?? 'Failed to update supplier items.');
+    } finally {
+      setEditItemsBusy(false);
+    }
+  };
+
+  // Items no live supplier is invited for; issuing is blocked until each item has one.
+  const uncoveredItems = findUncoveredItems(items, suppliers, detail.supplierItemIds ?? {});
+  const editingSupplier = editItemsFor ? suppliers.find(s => s.id === editItemsFor.rfqSupplierId) ?? null : null;
 
   const handleAddExternalVendor = async (vendorName: string) => {
     if (!canManageRfq || !profile) return;
@@ -727,7 +766,7 @@ export default function RfqDetailPage() {
                 label="Issue RFQ"
                 color="blue"
                 onClick={handleIssue}
-                disabled={working}
+                disabled={working || uncoveredItems.length > 0}
               />
             )}
             {canManageRfq && isOpen && allItemsSelected && (
@@ -811,7 +850,16 @@ export default function RfqDetailPage() {
           <p className="text-sm text-pq-warning-600">Assign at least 1 supplier before you can issue this RFQ.</p>
         </div>
       )}
-      {canManageRfq && isDraft && suppliers.length >= 1 && (
+      {canManageRfq && isDraft && suppliers.length >= 1 && uncoveredItems.length > 0 && (
+        <div className="flex items-start gap-3 bg-pq-warning-100 border border-pq-warning-100 rounded-md px-5 py-4 mb-6">
+          <AlertTriangle className="w-4 h-4 text-pq-warning-600 mt-0.5 shrink-0" />
+          <p className="text-sm text-pq-warning-600">
+            No supplier is invited for: {uncoveredItems.map(i => i.item_code || i.description).join(', ')}.
+            Invite a supplier for each item before issuing this RFQ.
+          </p>
+        </div>
+      )}
+      {canManageRfq && isDraft && suppliers.length >= 1 && uncoveredItems.length === 0 && (
         <div className="flex items-start gap-3 bg-pq-primary-50 border border-pq-primary-200 rounded-md px-5 py-4 mb-6">
           <CircleDot className="w-4 h-4 text-pq-primary-600 mt-0.5 shrink-0" />
           <p className="text-sm text-pq-primary-600">Ready to issue. Click &ldquo;Issue RFQ&rdquo; to open it to suppliers.</p>
@@ -1059,6 +1107,24 @@ export default function RfqDetailPage() {
                               {s.status === 'submitted' ? '✓' : '…'}
                             </span>
                           </div>
+                          {!s.is_external && (
+                            <div className="flex items-center gap-2 mt-1">
+                              <span className="text-[10px] font-normal text-pq-neutral-400">
+                                {s.item_scope === 'selected'
+                                  ? `${detail.supplierItemIds?.[s.id]?.length ?? 0} of ${items.length} items`
+                                  : 'All items'}
+                              </span>
+                              {canManageRfq && (isDraft || isOpen) && (
+                                <button
+                                  type="button"
+                                  onClick={() => { setEditItemsError(''); setEditItemsFor({ rfqSupplierId: s.id, name: s.supplier_name_snapshot }); }}
+                                  className="text-[10px] font-semibold text-pq-primary-600 hover:underline"
+                                >
+                                  Edit items
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </th>
                       ))}
                     </tr>
@@ -1104,11 +1170,42 @@ export default function RfqDetailPage() {
           selected ? next.add(id) : next.delete(id);
           setSelectedIds(next);
         }}
+        items={items.map(i => ({ id: i.id, item_code: i.item_code, description: i.description }))}
+        itemScopeMode={itemScopeMode}
+        onItemScopeModeChange={setItemScopeMode}
+        scopeItemIds={scopeItemIds}
+        onToggleScopeItem={(id, selected) => {
+          const next = new Set(scopeItemIds);
+          selected ? next.add(id) : next.delete(id);
+          setScopeItemIds(next);
+        }}
         onPageChange={setSupplierPage}
         onClose={closeAssignModal}
         onAssign={handleAssign}
         onAddExternalVendor={handleAddExternalVendor}
       />}
+
+      {canManageRfq && editItemsFor && editingSupplier && (
+        <EditSupplierItemsModal
+          open
+          busy={editItemsBusy}
+          error={editItemsError}
+          supplierName={editingSupplier.supplier_name_snapshot}
+          items={items.map(i => ({ id: i.id, item_code: i.item_code, description: i.description }))}
+          initialScope={editingSupplier.item_scope === 'selected' ? 'selected' : 'all'}
+          initialItemIds={
+            editingSupplier.item_scope === 'selected'
+              ? (detail.supplierItemIds?.[editingSupplier.id] ?? [])
+              : items.map(i => i.id)
+          }
+          quotedItemIds={detail.quotes
+            .filter(q => q.rfq_supplier_id === editingSupplier.id)
+            .map(q => (q.pr1_item_id ?? q.pr2_item_id) as string)}
+          supplierSubmitted={editingSupplier.status === 'submitted'}
+          onSave={handleSaveSupplierItems}
+          onClose={() => { if (!editItemsBusy) setEditItemsFor(null); }}
+        />
+      )}
 
       {/* Phase 7 (Raw Mats): justification capture for awarding an
           unverified or manual-entry quote on a raw-mats line. */}
@@ -1419,7 +1516,9 @@ function MatrixRow({
             key={supplier.id}
             className={`px-3 py-2.5 align-top border-l border-pq-neutral-200 ${isSelected ? 'bg-pq-success-100' : ''}`}
           >
-            {!quote?.quote_id ? (
+            {quote?.not_invited ? (
+              <p className="text-xs text-pq-neutral-400 italic">Not invited</p>
+            ) : !quote?.quote_id ? (
               supplier.is_external && canSelect ? (
                 <button
                   type="button"

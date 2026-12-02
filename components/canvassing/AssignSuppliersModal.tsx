@@ -31,6 +31,12 @@ export interface AssignSuppliersModalProps {
   supplierRowsPerPage: number;
   selectedIds: Set<string>;
   onToggleSupplier: (id: string, selected: boolean) => void;
+  /** RFQ items, for the per-item invitation choice. The choice is hidden when there is only one item. */
+  items: { id: string; item_code: string; description: string }[];
+  itemScopeMode: 'all' | 'selected';
+  onItemScopeModeChange: (mode: 'all' | 'selected') => void;
+  scopeItemIds: Set<string>;
+  onToggleScopeItem: (id: string, selected: boolean) => void;
   onPageChange: (page: number) => void;
   onClose: () => void;
   onAssign: () => void;
@@ -54,6 +60,11 @@ export default function AssignSuppliersModal({
   supplierRowsPerPage,
   selectedIds,
   onToggleSupplier,
+  items,
+  itemScopeMode,
+  onItemScopeModeChange,
+  scopeItemIds,
+  onToggleScopeItem,
   onPageChange,
   onClose,
   onAssign,
@@ -150,6 +161,62 @@ export default function AssignSuppliersModal({
               </>
             )}
           </div>
+
+          {items.length > 1 && (
+            <div className="px-4 sm:px-6 py-3 border-b border-pq-neutral-200 bg-pq-neutral-50/60">
+              <p className="text-xs font-semibold text-pq-neutral-700 mb-0.5">Items to invite the selected suppliers for</p>
+              <p className="text-[11px] text-pq-neutral-500 mb-2">
+                Suppliers only see the items they are invited for. To give different suppliers different items,
+                assign them in separate rounds, or use &ldquo;Edit items&rdquo; on the comparison table afterwards.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-3 sm:gap-6 mb-2">
+                <label className="flex items-center gap-2 text-sm text-pq-neutral-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="assign-item-scope"
+                    checked={itemScopeMode === 'all'}
+                    onChange={() => onItemScopeModeChange('all')}
+                    disabled={working}
+                  />
+                  All items
+                </label>
+                <label className="flex items-center gap-2 text-sm text-pq-neutral-700 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="assign-item-scope"
+                    checked={itemScopeMode === 'selected'}
+                    onChange={() => onItemScopeModeChange('selected')}
+                    disabled={working}
+                  />
+                  Only specific items
+                </label>
+              </div>
+              {itemScopeMode === 'selected' && (
+                <ul className="max-h-40 overflow-y-auto divide-y divide-pq-neutral-200 rounded-md border border-pq-neutral-200 bg-white">
+                  {items.map(item => (
+                    <li key={item.id}>
+                      <label className="flex items-start gap-2 px-3 py-2 text-sm text-pq-neutral-700 cursor-pointer hover:bg-pq-neutral-50">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={scopeItemIds.has(item.id)}
+                          onChange={e => onToggleScopeItem(item.id, e.target.checked)}
+                          disabled={working}
+                        />
+                        <span className="min-w-0">
+                          <span className="font-medium">{item.item_code || 'No code'}</span>
+                          <span className="text-pq-neutral-500"> — {item.description}</span>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {itemScopeMode === 'selected' && scopeItemIds.size === 0 && (
+                <p className="text-[11px] text-pq-danger-600 mt-1.5">Select at least one item.</p>
+              )}
+            </div>
+          )}
 
           <FilterBar
             filters={filters}
@@ -292,7 +359,7 @@ export default function AssignSuppliersModal({
           <button
             type="button"
             onClick={onAssign}
-            disabled={working || selectedIds.size === 0}
+            disabled={working || selectedIds.size === 0 || (items.length > 1 && itemScopeMode === 'selected' && scopeItemIds.size === 0)}
             className="w-full sm:w-auto px-5 py-2.5 sm:py-2 bg-pq-primary-600 hover:bg-pq-neutral-900 text-white text-sm font-semibold rounded-md transition disabled:opacity-50 flex items-center justify-center gap-2"
           >
             {working && <Loader2 className="w-4 h-4 animate-spin" />}

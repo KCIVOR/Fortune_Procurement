@@ -114,6 +114,11 @@ export interface RfqSupplier {
    * account. Procurement enters the quote on their behalf; they never log in.
    */
   is_external?:           boolean;
+  /**
+   * Which RFQ items this supplier was invited for. `all` (default, historic rows)
+   * or `selected` — then only the items in `RfqDetailView.supplierItemIds[id]`.
+   */
+  item_scope?:            'all' | 'selected';
   invited_at:             string;
   responded_at:           string | null;
   created_at:             string;
@@ -255,6 +260,8 @@ export interface RfqDetailView {
     attachments?:       PR1Attachment[];
   }[];
   suppliers:  RfqSupplier[];
+  /** rfq_suppliers.id -> item ids the supplier is invited for (only meaningful when item_scope = 'selected'). */
+  supplierItemIds: Record<string, string[]>;
   quotes:     RfqItemQuote[];
   selections: SupplierItemSelection[];
   substituteDecisions: SubstituteDecisionRow[];
@@ -319,6 +326,8 @@ export interface QuoteMatrixRow {
     attachments:            RfqQuoteAttachment[];
     /** Rev #1: set by the supplier per line; only meaningful when they're VAT-registered. */
     vat_type?:               'vat_inclusive' | 'vat_exclusive' | null;
+    /** True when this supplier was not invited for this item (item_scope = 'selected'). */
+    not_invited?:            boolean;
   }[];
   selected_rfq_supplier_id: string | null;
 }

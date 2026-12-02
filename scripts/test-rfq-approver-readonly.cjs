@@ -25,6 +25,9 @@ const pageCode = compile('app/rfq/[id]/page.tsx');
 const pricingCode = compile('lib/price-visibility.ts');
 const pricingModule = { exports: {} };
 vm.runInNewContext(pricingCode, { exports: pricingModule.exports });
+const itemScopeCode = compile('lib/rfq-item-scope.ts');
+const itemScopeModule = { exports: {} };
+vm.runInNewContext(itemScopeCode, { exports: itemScopeModule.exports });
 
 function renderPage({ role = 'approver', position = 'Supervisor', status = 'open', selected = true, noSuppliers = false } = {}) {
   const item = {
@@ -77,6 +80,7 @@ function renderPage({ role = 'approver', position = 'Supervisor', status = 'open
     '@/context/AuthContext': { useAuth: () => ({ profile }) },
     '@/hooks/use-back-navigation': { useBackNavigation: () => ({ handleBack() {} }) },
     '@/lib/price-visibility': pricingModule.exports,
+    '@/lib/rfq-item-scope': itemScopeModule.exports,
     '@/lib/supplier-supply-type': { SUPPLY_TYPE_FILTER_OPTIONS: [], matchesSupplyTypeFilter: () => true },
     '@/components/shared/DetailHeaderLayout': exportsFor(({ left, right }) => React.createElement('div', null, left, right)),
     '@/components/shared/DetailInfoField': exportsFor(({ label, value }) => React.createElement('div', null, label, ': ', value)),

@@ -11,6 +11,12 @@ import { getVatSettings, computeLineVat } from '@/lib/vat';
 import { requireAuthUserId } from '@/lib/auth-session';
 import { getRfqWarehouseItemCodeSnapshots } from './warehouse-item-code-data';
 import { applyRfqWarehouseItemCodeSnapshots } from './warehouse-item-code';
+import {
+  supplierCoversItem,
+  findUncoveredItems,
+  filterItemsForSupplier,
+  type SupplierItemIdMap,
+} from './rfq-item-scope';
 import type {
   RfqBatch,
   RfqSupplier,
@@ -168,6 +174,27 @@ function buildRfqLineItems(
     seen.add(row.id);
     return true;
   });
+}
+
+/**
+ * rfq_suppliers.id -> item ids (pr1_item_id or pr2_item_id) the supplier is invited for.
+ * Only suppliers with item_scope = 'selected' have rows; callers must treat a missing
+ * entry for a 'selected' supplier as "no items" (fails closed).
+ */
+async function fetchSupplierItemIdMap(rfqSupplierIds: string[]): Promise<SupplierItemIdMap> {
+  const map: SupplierItemIdMap = {};
+  if (rfqSupplierIds.length === 0) return map;
+  const { data, error } = await db
+    .from('rfq_supplier_items')
+    .select('rfq_supplier_id, pr1_item_id, pr2_item_id')
+    .in('rfq_supplier_id', rfqSupplierIds);
+  if (error) throw error;
+  for (const row of (data ?? []) as { rfq_supplier_id: string; pr1_item_id: string | null; pr2_item_id: string | null }[]) {
+    const itemId = row.pr1_item_id ?? row.pr2_item_id;
+    if (!itemId) continue;
+    (map[row.rfq_supplier_id] ??= []).push(itemId);
+  }
+  return map;
 }
 
 async function collectLegacyPr1ItemIdsForRfq(rfqId: string): Promise<Set<string>> {
@@ -1152,12 +1179,16 @@ export async function fetchRfqDetail(rfqId: string): Promise<RfqDetailView | nul
     is_vat_registered: s.supplier_id ? Boolean(vatRegisteredBySupplierId[s.supplier_id]) : false,
   }));
   const vatSettings = await getVatSettings().catch(() => ({ vat_rate: 12 }));
+  const supplierItemIds = await fetchSupplierItemIdMap(
+    assignedSuppliers.filter((s: any) => s.item_scope === 'selected').map((s: any) => s.id as string),
+  );
 
   return {
     rfq,
     pr1:        pr1Header,
     items,
     suppliers:  suppliersWithVat,
+    supplierItemIds,
     quotes,
     selections,
     substituteDecisions,
@@ -1238,6 +1269,7 @@ export function buildQuoteMatrix(detail: RfqDetailView): QuoteMatrixRow[] {
         no_quote_reason:         noQuoteReason,
         attachments:             quote?.attachments ?? [],
         vat_type:                quote?.vat_type ?? null,
+        not_invited:             !supplierCoversItem(supplier, item.id, detail.supplierItemIds ?? {}),
       };
     });
 
@@ -1530,8 +1562,20 @@ export async function assignSuppliers(
   supplierIds: string[],
   allSuppliers: Pick<CanvassSupplierCandidate, 'id' | 'full_name'>[],
   profile: UserProfile,
+  /**
+   * Per-item invitation: supplier user id -> item ids (pr1_item_id, or pr2_item_id for
+   * PR2-native RFQs) the supplier is invited for. A supplier not in the map is invited
+   * for ALL items (historic behaviour).
+   */
+  itemScopeBySupplier: Record<string, string[]> = {},
 ): Promise<void> {
   const nameMap = Object.fromEntries(allSuppliers.map(s => [s.id, s.full_name]));
+
+  for (const [sid, ids] of Object.entries(itemScopeBySupplier)) {
+    if (supplierIds.includes(sid) && ids.length === 0) {
+      throw new Error('Select at least one item for each supplier invited for specific items.');
+    }
+  }
 
   // Phase 3 (Raw Mats) + Services Workflow Alignment Phase 4: server-side
   // enforcement — a raw-material or services RFQ may only be assigned
@@ -1609,6 +1653,8 @@ export async function assignSuppliers(
     supplier_id:            id,
     supplier_name_snapshot: nameMap[id] ?? '',
     status:                 'invited',
+    // 'selected' with no rows yet exposes nothing (fails closed) until the RPC below sets the items.
+    item_scope:             itemScopeBySupplier[id] ? 'selected' : 'all',
     invited_at:             new Date().toISOString(),
   }));
 
@@ -1618,13 +1664,25 @@ export async function assignSuppliers(
     .select('id, supplier_id');
   if (error) throw error;
 
+  // Set the scoped items before anyone is notified. If this fails the supplier row stays
+  // 'selected' with no items (sees nothing) and Procurement can fix it with "Edit items".
+  for (const row of (inserted ?? []) as { id: string; supplier_id: string | null }[]) {
+    const itemIds = row.supplier_id ? itemScopeBySupplier[row.supplier_id] : undefined;
+    if (!itemIds) continue;
+    await setRfqSupplierItems(row.id, 'selected', itemIds);
+  }
+
   try {
     await db.from('audit_logs').insert({
       actor_id:      profile.id,
       action:        'RFQ_SUPPLIERS_ASSIGNED',
       document_type: 'RFQ',
       document_id:   rfqId,
-      payload:       { supplier_ids: toInsert, count: toInsert.length },
+      payload:       {
+        supplier_ids:   toInsert,
+        count:          toInsert.length,
+        item_scoped_supplier_ids: toInsert.filter(id => itemScopeBySupplier[id]),
+      },
     });
   } catch (err) {
     console.error('[assignSuppliers] audit log failed:', err);
@@ -1679,6 +1737,69 @@ export async function assignSuppliers(
   } catch (err) {
     console.error('assignSuppliers notifications error:', err);
     // Notifications are best-effort; do not fail the assignment
+  }
+}
+
+// ─── Edit the items a supplier is invited for ─────────────────────────────────
+// Procurement-only, atomic (see set_rfq_supplier_item_scope in
+// 20261202192513_rfq_supplier_item_scope.sql). Removing an item deletes that
+// supplier's quote and any award on it; adding items to a supplier who already
+// submitted returns them to 'invited' and they are notified.
+
+const RFQ_ITEM_SCOPE_ERRORS: Record<string, string> = {
+  not_authorized:   'Only Procurement can change which items a supplier is invited for.',
+  rfq_not_editable: 'Items can only be changed while the RFQ is a draft or open.',
+  invalid_items:    'Select at least one valid item for this supplier.',
+  item_in_use:      'An item you removed already has an awarded quote that feeds a PR2 line, so it cannot be removed.',
+};
+
+export async function setRfqSupplierItems(
+  rfqSupplierId: string,
+  scope: 'all' | 'selected',
+  itemIds: string[],
+): Promise<void> {
+  const { data: before } = await db
+    .from('rfq_suppliers')
+    .select('status, supplier_id, rfq_id')
+    .eq('id', rfqSupplierId)
+    .maybeSingle();
+
+  const { error } = await db.rpc('set_rfq_supplier_item_scope', {
+    p_rfq_supplier_id: rfqSupplierId,
+    p_scope:           scope,
+    p_item_ids:        scope === 'selected' ? itemIds : [],
+  });
+  if (error) {
+    const code = Object.keys(RFQ_ITEM_SCOPE_ERRORS).find(c => String(error.message ?? '').includes(c));
+    throw new Error(code ? RFQ_ITEM_SCOPE_ERRORS[code] : (error.message ?? 'Failed to update supplier items.'));
+  }
+
+  // Re-invite notification: a supplier who had already submitted and was sent back to 'invited'.
+  try {
+    if (before?.status !== 'submitted' || !before.supplier_id) return;
+    const { data: after } = await db
+      .from('rfq_suppliers')
+      .select('status')
+      .eq('id', rfqSupplierId)
+      .maybeSingle();
+    if (after?.status !== 'invited') return;
+    const { data: rfq } = await db
+      .from('rfq_batches')
+      .select('status')
+      .eq('id', before.rfq_id)
+      .maybeSingle();
+    if (rfq?.status !== 'open') return;
+    await createNotification({
+      user_id:       before.supplier_id,
+      title:         'RFQ Updated',
+      body:          'Additional items were added to your quotation request. Please review and respond.',
+      type:          'action_required',
+      document_type: 'rfq',
+      document_id:   before.rfq_id,
+      action_url:    `/supplier/quotations/${rfqSupplierId}`,
+    });
+  } catch (err) {
+    console.error('setRfqSupplierItems notification error:', err);
   }
 }
 
@@ -1801,6 +1922,20 @@ export async function removeExternalVendorFromRfq(
 
 export async function issueRfq(rfqId: string, profile: UserProfile): Promise<void> {
   const now = new Date().toISOString();
+
+  // Per-item invitations: every item must have at least one supplier (external
+  // vendors cover all items) before the RFQ is opened.
+  const coverage = await fetchRfqDetail(rfqId);
+  if (coverage) {
+    const uncovered = findUncoveredItems(coverage.items, coverage.suppliers, coverage.supplierItemIds);
+    if (uncovered.length > 0) {
+      throw new Error(
+        `Cannot issue: no supplier is invited for ${uncovered
+          .map(i => i.item_code || i.description)
+          .join(', ')}. Invite a supplier for each item first.`,
+      );
+    }
+  }
 
   // 1. Update status
   const { error } = await db
@@ -3159,7 +3294,7 @@ export async function fetchPendingSubstituteCount(requisitionerId: string): Prom
 export async function fetchSupplierInbox(supplierId: string): Promise<SupplierRfqInboxRow[]> {
   const { data: assignments, error: assErr } = await db
     .from('rfq_suppliers')
-    .select('id, rfq_id, supplier_name_snapshot, status, invited_at, responded_at')
+    .select('id, rfq_id, supplier_name_snapshot, status, invited_at, responded_at, item_scope')
     .eq('supplier_id', supplierId);
 
   if (assErr) throw assErr;
@@ -3192,6 +3327,9 @@ export async function fetchSupplierInbox(supplierId: string): Promise<SupplierRf
   const rfqMap:   Record<string, any> = Object.fromEntries(((rfqs ?? []) as any[]).map((r: any) => [r.id, r]));
   const pr1Map:   Record<string, any> = Object.fromEntries(((pr1Res.data ?? []) as any[]).map((r: any) => [r.id, r]));
   const quotesArr: any[] = quotesRes.data ?? [];
+  const scopeMap = await fetchSupplierItemIdMap(
+    (assignments as any[]).filter((a: any) => a.item_scope === 'selected').map((a: any) => a.id as string),
+  );
 
   return (assignments as any[]).map((assignment: any) => {
     const rfq = rfqMap[assignment.rfq_id];
@@ -3199,6 +3337,9 @@ export async function fetchSupplierInbox(supplierId: string): Promise<SupplierRf
     const quotesForThis = quotesArr.filter(
       q => q.rfq_supplier_id === assignment.id && q.submitted_at !== null
     );
+    const scopedItemCount = assignment.item_scope === 'selected'
+      ? (scopeMap[assignment.id]?.length ?? 0)
+      : null;
 
     return {
       rfq_supplier_id:  assignment.id,
@@ -3210,7 +3351,7 @@ export async function fetchSupplierInbox(supplierId: string): Promise<SupplierRf
       pr1_number:       pr1?.pr1_number ?? '',
       department_name:  pr1?.department_name_snapshot ?? '',
       purpose:          pr1?.purpose ?? '',
-      item_count:       rfq ? (itemCounts[rfq.pr1_id] ?? 0) : 0,
+      item_count:       scopedItemCount ?? (rfq ? (itemCounts[rfq.pr1_id] ?? 0) : 0),
       quotes_submitted: quotesForThis.length,
     };
   });
@@ -3243,7 +3384,7 @@ export async function fetchSupplierInboxPaged(
 
   let assignmentsQuery = (db
     .from('rfq_suppliers')
-    .select('id, rfq_id, supplier_name_snapshot, status, invited_at, responded_at')
+    .select('id, rfq_id, supplier_name_snapshot, status, invited_at, responded_at, item_scope')
     .eq('supplier_id', supplierId) as any);
 
   let countQuery = (db
@@ -3311,6 +3452,9 @@ export async function fetchSupplierInboxPaged(
   const pr1Map:   Record<string, any> = Object.fromEntries(((pr1Res.data ?? []) as any[]).map((r: any) => [r.id, r]));
   const pr2Map:   Record<string, any> = Object.fromEntries(((pr2Res.data ?? []) as any[]).map((r: any) => [r.id, r]));
   const quotesArr: any[] = quotesRes.data ?? [];
+  const scopeMap = await fetchSupplierItemIdMap(
+    (assignments as any[]).filter((a: any) => a.item_scope === 'selected').map((a: any) => a.id as string),
+  );
 
   return {
     inbox: (assignments as any[]).map((assignment: any) => {
@@ -3320,6 +3464,9 @@ export async function fetchSupplierInboxPaged(
       const quotesForThis = quotesArr.filter(
         q => q.rfq_supplier_id === assignment.id && q.submitted_at !== null
       );
+      const scopedItemCount = assignment.item_scope === 'selected'
+        ? (scopeMap[assignment.id]?.length ?? 0)
+        : null;
       return {
         rfq_supplier_id:  assignment.id,
         rfq_id:           assignment.rfq_id,
@@ -3330,7 +3477,7 @@ export async function fetchSupplierInboxPaged(
         pr1_number:       pr1?.pr1_number ?? pr2?.pr2_number ?? '',
         department_name:  pr1?.department_name_snapshot ?? pr2?.department_name_snapshot ?? '',
         purpose:          pr1?.purpose ?? pr2?.purpose ?? '',
-        item_count:       pr1 ? (itemCounts[rfq.pr1_id] ?? 0) : pr2 ? (pr2ItemCounts[rfq.pr2_id] ?? 0) : 0,
+        item_count:       scopedItemCount ?? (pr1 ? (itemCounts[rfq.pr1_id] ?? 0) : pr2 ? (pr2ItemCounts[rfq.pr2_id] ?? 0) : 0),
         quotes_submitted: quotesForThis.length,
       };
     }),
@@ -3380,13 +3527,14 @@ export async function fetchSupplierQuoteDetail(
 ): Promise<SupplierQuoteDetail | null> {
   const { data: rs, error: rsErr } = await db
     .from('rfq_suppliers')
-    .select('id, rfq_id, supplier_id, status')
+    .select('id, rfq_id, supplier_id, status, item_scope')
     .eq('id', rfqSupplierId)
     .eq('supplier_id', supplierId)
     .maybeSingle();
 
   if (rsErr) throw rsErr;
   if (!rs) return null;
+  const scopedItemIds = (await fetchSupplierItemIdMap([rs.id]))[rs.id] ?? [];
 
   const [rfqRes, quotesRes] = await Promise.all([
     db.from('rfq_batches')
@@ -3484,12 +3632,20 @@ export async function fetchSupplierQuoteDetail(
     attachments: quoteAttachmentsByQuote[q.id] ?? [],
   }));
 
+  // Per-item invitation: the supplier only ever sees the items they were invited for
+  // (the database enforces the same rule; this keeps the page consistent with it).
+  const visibleItems = filterItemsForSupplier(items, rs.item_scope, scopedItemIds);
+  const visibleItemIds = new Set(visibleItems.map(i => i.id));
+  const visibleQuotes = rs.item_scope === 'selected'
+    ? quotes.filter(q => visibleItemIds.has(q.pr1_item_id ?? q.pr2_item_id))
+    : quotes;
+
   return {
-    rfqSupplier: rs,
+    rfqSupplier: { id: rs.id, status: rs.status, rfq_id: rs.rfq_id },
     rfq,
     pr1: pr1Header,
-    items,
-    quotes,
+    items: visibleItems,
+    quotes: visibleQuotes,
   };
 }
 
@@ -3522,11 +3678,20 @@ export async function submitSupplierQuotation(
 
   const { data: assignment, error: assignErr } = await db
     .from('rfq_suppliers')
-    .select('id, supplier_id')
+    .select('id, supplier_id, item_scope')
     .eq('id', rfqSupplierId)
     .maybeSingle();
   if (assignErr) throw assignErr;
   if (!assignment) throw new Error('RFQ assignment not found.');
+
+  // Per-item invitation: only items the supplier was invited for may be quoted.
+  if ((assignment as { item_scope?: string }).item_scope === 'selected') {
+    const scoped = (await fetchSupplierItemIdMap([rfqSupplierId]))[rfqSupplierId] ?? [];
+    const outside = quotes.filter(q => !scoped.includes((q.pr1_item_id ?? q.pr2_item_id) as string));
+    if (outside.length > 0) {
+      throw new Error('This quotation includes items you were not invited to quote.');
+    }
+  }
 
   const supplierId = (assignment as { supplier_id: string | null }).supplier_id;
   const productIds = Array.from(
