@@ -6,7 +6,8 @@ import { useAuth } from '@/context/AuthContext';
 import { fetchPOById, calcPOVatBreakdown } from '@/lib/po';
 import { canViewCommercialPricing, formatCommercialAmount } from '@/lib/price-visibility';
 import { fetchPOApprovalDetailByPOId } from '@/lib/po-approvals';
-import { labelForApprovalAction, latestActionForStep } from '@/lib/print-approval-signatures';
+import { latestActionForStep } from '@/lib/print-approval-signatures';
+import ApprovalStatusMark from '@/components/print/ApprovalStatusMark';
 import type { POWithItems, POApprovalDetail, POApprovalAction, POReceipt } from '@/types/po';
 import { format } from 'date-fns';
 
@@ -35,18 +36,7 @@ function POApproverSignatureCell({
       <div style={{ borderTop: '1px solid #000', paddingTop: 6, minHeight: 28 }}>
         {action ? (
           <>
-            {action.action !== 'approved' && (
-              <div
-                style={{
-                  fontWeight: 'bold',
-                  fontSize: 8,
-                  color: action.action === 'rejected' ? '#b91c1c' : '#b45309',
-                  marginBottom: 4,
-                }}
-              >
-                {labelForApprovalAction(action.action)}
-              </div>
-            )}
+            <ApprovalStatusMark action={action.action} fontSize={8} />
             <div style={{ fontSize: 8, fontWeight: 'bold' }}>{action.actor_name_snapshot}</div>
             <div style={{ fontSize: 7, color: '#444' }}>{action.actor_position_snapshot}</div>
             <div style={{ fontSize: 7, color: '#666', marginTop: 2 }}>
@@ -92,18 +82,7 @@ function POReceivedSignatureCell({
     </>
   ) : step4Action ? (
     <>
-      {step4Action.action !== 'approved' && (
-        <div
-          style={{
-            fontWeight: 'bold',
-            fontSize: 8,
-            color: step4Action.action === 'rejected' ? '#b91c1c' : '#b45309',
-            marginBottom: 4,
-          }}
-        >
-          {labelForApprovalAction(step4Action.action)}
-        </div>
-      )}
+      <ApprovalStatusMark action={step4Action.action} fontSize={8} />
       <div style={{ fontSize: 8, fontWeight: 'bold' }}>{step4Action.actor_name_snapshot}</div>
       <div style={{ fontSize: 7, color: '#444' }}>{step4Action.actor_position_snapshot}</div>
       <div style={{ fontSize: 7, color: '#666', marginTop: 2 }}>

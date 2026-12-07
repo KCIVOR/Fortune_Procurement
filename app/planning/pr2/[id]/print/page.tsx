@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { fetchPR2ForPrint } from '@/lib/pr2';
 import { fetchPR2ApprovalDetailByPR2Id } from '@/lib/pr2-approvals';
-import { labelForApprovalAction, latestActionForStep } from '@/lib/print-approval-signatures';
+import { latestActionForStep } from '@/lib/print-approval-signatures';
+import ApprovalStatusMark from '@/components/print/ApprovalStatusMark';
 import type { PR2WithItems } from '@/types/pr2';
 import { PR2_STATUS_LABELS } from '@/types/pr2';
 import type { ApprovalActionRecord, PR2ApprovalDetail, WorkflowStep } from '@/types/approvals';
@@ -27,15 +28,9 @@ function PR2ApproverSignatureBody({ action }: { action: ApprovalActionRecord | n
     );
   }
 
-  const statusLabel = labelForApprovalAction(action.action);
-  const statusColor =
-    action.action === 'rejected' ? '#b91c1c' : action.action === 'revision_requested' ? '#b45309' : '#166534';
-
   return (
     <div style={{ borderTop: '1px solid #000', paddingTop: 3 }}>
-      {action.action !== 'approved' && (
-        <div style={{ fontWeight: 'bold', color: statusColor, marginBottom: 2 }}>{statusLabel}</div>
-      )}
+      <ApprovalStatusMark action={action.action} />
       <div style={{ fontWeight: 'bold' }}>{action.actor_name_snapshot}</div>
       <div>{action.actor_position_snapshot}</div>
       <div style={{ fontSize: 8, color: '#555', marginTop: 2 }}>

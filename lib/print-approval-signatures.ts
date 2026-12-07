@@ -21,3 +21,19 @@ export function labelForApprovalAction(action: ApprovalAction): string {
       return 'Revision Requested';
   }
 }
+
+/** Status line shown above an approver's name on printed forms. */
+export function approvalMarkFor(action: ApprovalAction): {
+  text: string;
+  color: string;
+  showTick: boolean;
+} {
+  switch (action) {
+    case 'approved':
+      return { text: 'APPROVED', color: '#166534', showTick: true };
+    case 'rejected':
+      return { text: labelForApprovalAction(action), color: '#b91c1c', showTick: false };
+    case 'revision_requested':
+      return { text: labelForApprovalAction(action), color: '#b45309', showTick: false };
+  }
+}

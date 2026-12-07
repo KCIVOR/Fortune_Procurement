@@ -6,7 +6,8 @@ import { useAuth } from '@/context/AuthContext';
 import { fetchPR2ForPrint, calcPR2VatBreakdown } from '@/lib/pr2';
 import { canViewCommercialPricing, formatCommercialAmount } from '@/lib/price-visibility';
 import { fetchPR2ApprovalDetailByPR2Id } from '@/lib/pr2-approvals';
-import { labelForApprovalAction, latestActionForStep } from '@/lib/print-approval-signatures';
+import { latestActionForStep } from '@/lib/print-approval-signatures';
+import ApprovalStatusMark from '@/components/print/ApprovalStatusMark';
 import type { PR2WithItems } from '@/types/pr2';
 import type { PR2ApprovalDetail, ApprovalActionRecord, WorkflowStep } from '@/types/approvals';
 import { format } from 'date-fns';
@@ -35,12 +36,6 @@ function buildSignatureSlots(
 
 function SignatureCell({ slot, width }: { slot: SignatureSlot; width: string }) {
   const action = slot.action;
-  const statusColor =
-    action?.action === 'rejected'
-      ? '#b91c1c'
-      : action?.action === 'revision_requested'
-        ? '#b45309'
-        : '#166534';
 
   return (
     <td style={{ width, border: '1px solid #000', borderTop: 'none', padding: '6px 8px', fontSize: 9, verticalAlign: 'top' }}>
@@ -48,11 +43,7 @@ function SignatureCell({ slot, width }: { slot: SignatureSlot; width: string }) 
       <div style={{ fontSize: 8, color: '#666', marginBottom: action ? 4 : 18 }}>{slot.hint}</div>
       {action ? (
         <div style={{ borderTop: '1px solid #000', paddingTop: 3 }}>
-          {action.action !== 'approved' && (
-            <div style={{ fontWeight: 'bold', fontSize: 8, color: statusColor, marginBottom: 2 }}>
-              {labelForApprovalAction(action.action)}
-            </div>
-          )}
+          <ApprovalStatusMark action={action.action} fontSize={8} />
           <div style={{ fontWeight: 'bold', fontSize: 9 }}>{action.actor_name_snapshot}</div>
           <div style={{ fontSize: 8, color: '#333' }}>{action.actor_position_snapshot}</div>
           <div style={{ fontSize: 7, color: '#666', marginTop: 1 }}>
