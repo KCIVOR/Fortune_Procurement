@@ -45,6 +45,53 @@ export function resolvePR2Priority(
 }
 
 /**
+ * Display priority by origin, matching where priority is edited
+ * (app/pr2/[id]/page.tsx): a PR1-linked PR2 follows its live PR1 (the PR2 copy
+ * is only set once at generation and goes stale after updatePR1Priority); a
+ * PR2-native request (Raw Materials / Planning-direct) has no PR1, so its own
+ * priority is the source. If a linked PR1 is not readable for this user, the
+ * PR2 copy is kept, which is the previous behaviour.
+ */
+export function resolvePR2PriorityByOrigin(
+  pr2: { pr1_id?: string | null; priority?: string | null },
+  pr1Priority: string | null | undefined,
+): 'normal' | 'medium' | 'high' {
+  const value = (pr2.pr1_id ? pr1Priority ?? pr2.priority : pr2.priority) ?? 'normal';
+  return value as 'normal' | 'medium' | 'high';
+}
+
+/**
+ * PR2 ids whose displayed priority (resolvePR2PriorityByOrigin) equals
+ * `priority`, for list priority filters. Matches the display rule exactly:
+ * PR2-native rows by their own priority; PR1-linked rows by their live PR1
+ * priority; linked rows whose PR1 this user cannot read, by their PR2 copy.
+ * Takes the caller's client so this module stays import-free.
+ */
+export async function fetchPr2IdsByDisplayPriority(db: any, priority: string): Promise<string[]> {
+  const [nativeRes, pr1Res, linkedCopyRes] = await Promise.all([
+    db.from('pr2_requests').select('id').is('pr1_id', null).eq('priority', priority),
+    db.from('pr1_requests').select('id').eq('priority', priority),
+    db.from('pr2_requests').select('id, pr1_id').not('pr1_id', 'is', null).eq('priority', priority),
+  ]);
+  const ids = new Set<string>(((nativeRes.data ?? []) as any[]).map(r => r.id));
+
+  const pr1Ids = ((pr1Res.data ?? []) as any[]).map(r => r.id);
+  if (pr1Ids.length > 0) {
+    const { data } = await db.from('pr2_requests').select('id').in('pr1_id', pr1Ids);
+    for (const r of (data ?? []) as any[]) ids.add(r.id);
+  }
+
+  const copyRows = (linkedCopyRes.data ?? []) as { id: string; pr1_id: string }[];
+  if (copyRows.length > 0) {
+    const linkedPr1Ids = Array.from(new Set(copyRows.map(r => r.pr1_id)));
+    const { data: readable } = await db.from('pr1_requests').select('id').in('id', linkedPr1Ids);
+    const readableIds = new Set(((readable ?? []) as any[]).map(r => r.id));
+    for (const r of copyRows) if (!readableIds.has(r.pr1_id)) ids.add(r.id);
+  }
+  return Array.from(ids);
+}
+
+/**
  * Raw Material and Services PR2s (Planning-native) print on their own
  * simpler template — the Goods/Services canvass-slip template renders
  * Supplier/RFQ/pricing columns that don't apply to them.

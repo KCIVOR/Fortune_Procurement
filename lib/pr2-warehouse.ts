@@ -2,8 +2,22 @@ import { supabase } from '@/lib/supabase';
 import type { UserProfile } from '@/types/auth';
 import { submitPR2ForApproval } from '@/lib/pr2-approvals';
 import { applyWarehouseSohToPr2Item } from '@/lib/warehouse-pr2-remarks';
+import { normalizePreparerName } from '@/lib/pr2-preparer';
 
 const db = supabase as any;
+
+export interface WarehousePR2Preparer {
+  id: string;
+  pr2_number: string;
+  prepared_by_name_snapshot: string | null;
+}
+
+export async function fetchWarehousePR2Preparer(pr1Id: string): Promise<WarehousePR2Preparer | null> {
+  const { data, error } = await db.from('pr2_requests')
+    .select('id,pr2_number,prepared_by_name_snapshot').eq('pr1_id', pr1Id).maybeSingle();
+  if (error) throw error;
+  return data;
+}
 
 /**
  * Goods and Services: create PR2 from warehouse validation (Prepared By =
@@ -15,20 +29,33 @@ export async function createPR2FromWarehouseValidation(
   validationId: string,
   profile: UserProfile,
   pr2NumberInput: string,
+  preparedByNameInput: string,
 ): Promise<string> {
   const now = new Date().toISOString();
   const pr2Number = pr2NumberInput.trim();
   if (!pr2Number) throw new Error('PR2 number is required.');
+  const preparedByName = normalizePreparerName(preparedByNameInput);
 
   // Idempotency: one PR2 per PR1 for goods
-  const { data: existing } = await db
+  const { data: existing, error: existingError } = await db
     .from('pr2_requests')
     .select('id, status')
     .eq('pr1_id', pr1Id)
     .maybeSingle();
+  if (existingError) throw existingError;
   if (existing?.id) {
     if (existing.status === 'draft') {
-      await submitPR2ForApproval(existing.id, profile);
+      const { data: history, error: historyError } = await db.from('approval_instances')
+        .select('id').eq('document_type', 'PR2').eq('document_id', existing.id).limit(1);
+      if (historyError) throw historyError;
+      // A header can return to draft after submission. Its saved identity is final.
+      if (!history?.length) {
+        const { error: nameError } = await db.from('pr2_requests')
+          .update({ prepared_by_name_snapshot: preparedByName, updated_at: now })
+          .eq('id', existing.id).eq('status', 'draft');
+        if (nameError) throw nameError;
+        await submitPR2ForApproval(existing.id, profile);
+      }
     }
     return existing.id;
   }
@@ -115,7 +142,7 @@ export async function createPR2FromWarehouseValidation(
       generated_by:                  profile.id,
       generated_at:                  now,
       prepared_by_id:                profile.id,
-      prepared_by_name_snapshot:     profile.full_name,
+      prepared_by_name_snapshot:     preparedByName,
       prepared_by_position_snapshot: profile.position,
       prepared_at:                   now,
       updated_at:                    now,
@@ -201,7 +228,10 @@ export async function createPR2FromWarehouseValidation(
       pr2_number:    pr2Number,
       pr1_id:        pr1Id,
       validation_id: validationId,
-      prepared_by:   profile.full_name,
+      prepared_by:   preparedByName,
+      declared_preparer_name: preparedByName,
+      authenticated_account_id: profile.id,
+      authenticated_account_name: profile.full_name,
       line_count:    itemRows.length,
     },
   });

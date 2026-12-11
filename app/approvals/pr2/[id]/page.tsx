@@ -36,6 +36,7 @@ import DetailBackButton from '@/components/shared/DetailBackButton';
 import DetailHeaderLayout from '@/components/shared/DetailHeaderLayout';
 import DetailTitleRow from '@/components/shared/DetailTitleRow';
 import DetailPrintButton from '@/components/shared/DetailPrintButton';
+import { usePrintEligibility, printButtonState } from '@/hooks/use-print-eligibility';
 import DetailCard from '@/components/shared/DetailCard';
 import DetailCardHeader from '@/components/shared/DetailCardHeader';
 import DetailInfoGrid from '@/components/shared/DetailInfoGrid';
@@ -63,6 +64,7 @@ export default function PR2ApprovalDetailPage() {
   const { handleBack } = useBackNavigation();
 
   const [detail, setDetail]         = useState<PR2ApprovalDetail | null>(null);
+  const printCheck = usePrintEligibility('PR2', detail?.pr2_id);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState('');
   const [remarks, setRemarks]       = useState('');
@@ -242,6 +244,7 @@ export default function PR2ApprovalDetailPage() {
             <DetailPrintButton
               href={getPr2PrintUrl(detail.pr2_id, detail.request_type)}
               label="Print"
+              {...printButtonState(printCheck)}
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-pq-white border border-pq-neutral-200 hover:border-pq-neutral-300 text-pq-neutral-700 text-sm font-medium rounded-md transition"
             />
             {canAct ? (

@@ -30,6 +30,7 @@ import DetailBackButton from '@/components/shared/DetailBackButton';
 import DetailHeaderLayout from '@/components/shared/DetailHeaderLayout';
 import DetailTitleRow from '@/components/shared/DetailTitleRow';
 import DetailPrintButton from '@/components/shared/DetailPrintButton';
+import { usePrintEligibility, printButtonState } from '@/hooks/use-print-eligibility';
 import DetailCard from '@/components/shared/DetailCard';
 import DetailCardHeader from '@/components/shared/DetailCardHeader';
 import DetailInfoGrid from '@/components/shared/DetailInfoGrid';
@@ -65,6 +66,7 @@ export default function PR1DetailPage() {
   const { profile } = useAuth();
   const { handleBack } = useBackNavigation();
   const [pr1, setPR1] = useState<PR1WithItems | null>(null);
+  const printCheck = usePrintEligibility('PR1', id);
   const [lifecycle, setLifecycle] = useState<PR1LifecycleSummary | null>(null);
   const [rejectionRemark, setRejectionRemark] = useState<DownstreamRejectionRemark | null>(null);
   const [qtyOverrides, setQtyOverrides] = useState<WarehouseQtyOverrideLine[]>([]);
@@ -249,6 +251,7 @@ export default function PR1DetailPage() {
             <DetailPrintButton
               href={`/pr1/${pr1.id}/print`}
               label="Print"
+              {...printButtonState(printCheck)}
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-pq-white border border-pq-neutral-200 hover:border-pq-neutral-300 text-pq-neutral-700 text-sm font-medium rounded-md transition"
             />
             {canEdit && (

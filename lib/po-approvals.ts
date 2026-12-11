@@ -14,7 +14,7 @@ import { fetchRfqQuoteAttachmentsByQuoteIds } from '@/lib/canvassing';
 import type { RfqQuoteAttachment } from '@/types/canvassing';
 import { fetchPR1Attachments } from '@/lib/pr1';
 import type { PR1Attachment } from '@/types/pr1';
-import { resolvePR2Priority } from '@/lib/pr2-classification';
+import { resolvePR2PriorityByOrigin } from '@/lib/pr2-classification';
 
 const db = supabase as any;
 
@@ -182,12 +182,12 @@ export async function fetchPOApprovalQueue(): Promise<POApprovalQueueRow[]> {
     );
     if (!po || !step) return [];
 
-    // Prefer pr2.priority (resolvePR2Priority) over the PR1-only join — a
+    // Priority by origin (resolvePR2PriorityByOrigin): live PR1 if linked — a
     // Planning-native Raw Material/Services PO has no pr1_id at all.
     const pr2Row       = po.pr2_id ? pr2Map[po.pr2_id] : undefined;
     const pr1Id        = pr2Row?.pr1_id ?? undefined;
     const pr1Priority  = pr2Row
-      ? resolvePR2Priority(pr2Row, pr1Id ? { priority: pr1PriorityMap[pr1Id] as 'normal' | 'medium' | 'high' } : null)
+      ? resolvePR2PriorityByOrigin(pr2Row, pr1Id ? pr1PriorityMap[pr1Id] : undefined)
       : undefined;
     const requestType = po.pr2_id ? pr2Map[po.pr2_id]?.request_type : undefined;
 
@@ -252,7 +252,7 @@ export async function fetchPOApprovalDetail(
 
   const po = poRes.data;
 
-  // Prefer pr2.priority (resolvePR2Priority) over the PR1-only join — a
+  // Priority by origin (resolvePR2PriorityByOrigin): live PR1 if linked — a
   // Planning-native Raw Material/Services PO has no pr1_id at all.
   // request_type reads pr2.request_type directly.
   let pr1Priority: 'normal' | 'medium' | 'high' | undefined;
@@ -274,7 +274,7 @@ export async function fetchPOApprovalDetail(
       pr1Data = data;
     }
     if (pr2Data) {
-      pr1Priority = resolvePR2Priority(pr2Data, pr1Data);
+      pr1Priority = resolvePR2PriorityByOrigin(pr2Data, pr1Data?.priority);
     }
   }
 

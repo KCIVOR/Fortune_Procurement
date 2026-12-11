@@ -46,6 +46,10 @@ import RequestorRemarks from '@/components/shared/RequestorRemarks';
 import { RequestTypeBadge } from '@/components/shared/RequestTypeBadge';
 import { PR1AttachmentsGallery } from '@/components/pr1/PR1AttachmentsSection';
 import RelatedRecords from '@/components/shared/RelatedRecords';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { normalizePreparerName } from '@/lib/pr2-preparer';
+import { fetchWarehousePR2Preparer, type WarehousePR2Preparer } from '@/lib/pr2-warehouse';
 
 async function loadItemCodeState(validation: WarehouseValidationWithItems, pr1: PR1WithItems) {
   const [rows, hasPR2] = await Promise.all([
@@ -90,6 +94,19 @@ export default function WarehouseValidationPage() {
   const [globalError, setGlobalError] = useState('');
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [pr2Number, setPr2Number] = useState('');
+  const [preparedByName, setPreparedByName] = useState('');
+  const [preparerError, setPreparerError] = useState('');
+  const [savedPreparer, setSavedPreparer] = useState<WarehousePR2Preparer | null>(null);
+  const [savedPreparerError, setSavedPreparerError] = useState(false);
+  const preparerAccount = useRef<string | null>(null);
+  useEffect(() => {
+    const identity = profile ? `${profile.id}:${pr1Id}` : null;
+    if (profile && preparerAccount.current !== identity) {
+      preparerAccount.current = identity;
+      setPreparedByName(profile.full_name);
+      setPreparerError('');
+    }
+  }, [profile, pr1Id]);
   const [suggestedPR2Sequence, setSuggestedPR2Sequence] = useState<string | null>(null);
   const [pendingTerminalAction, setPendingTerminalAction] = useState<WarehouseTerminalAction | null>(null);
   const [terminalRemarks, setTerminalRemarks] = useState('');
@@ -106,6 +123,17 @@ export default function WarehouseValidationPage() {
   const itemCodeOperation = useRef(false);
 
   const isReadOnly = Boolean(validation?.decision);
+  useEffect(() => {
+    let cancelled = false;
+    setSavedPreparer(null);
+    setSavedPreparerError(false);
+    if (isReadOnly) {
+      fetchWarehousePR2Preparer(pr1Id).then(data => {
+        if (!cancelled) setSavedPreparer(data);
+      }).catch(() => { if (!cancelled) setSavedPreparerError(true); });
+    }
+    return () => { cancelled = true; };
+  }, [pr1Id, isReadOnly]);
   const codeEditBlocksWorkflow = itemCodeBusy || Boolean(codeEditor && (codeEditor.draft !== codeEditor.expected || codeEditor.needsReload));
   const codeBlocksSubmission = codeEditBlocksWorkflow || !itemCodesReady || Boolean(itemCodeLoadError);
   const canEditItemCode = itemCodesReady && !itemCodeLoadError &&
@@ -289,6 +317,10 @@ export default function WarehouseValidationPage() {
 
   const handleSubmit = async () => {
     if (!validation || !pr1 || !profile || codeBlocksSubmission || itemCodeOperation.current) return;
+    if (willCreatePR2) {
+      try { normalizePreparerName(preparedByName); }
+      catch { setPreparerError('Prepared by name is required.'); return; }
+    }
     if (willCreatePR2 && !getPR2Suffix(pr2Number).trim()) {
       setGlobalError('Enter a PR2 number before submitting.');
       return;
@@ -302,10 +334,14 @@ export default function WarehouseValidationPage() {
         pr1.id,
         formValues,
         profile,
-        willCreatePR2 ? { pr2Number } : undefined,
+        willCreatePR2 ? { pr2Number, preparedByName } : undefined,
       );
       if (result.pr2Id) {
-        router.push(`/pr2/${result.pr2Id}`);
+        // Warehouse has no access to the procurement editor. Show persisted,
+        // read-only submission details in this authorized page instead.
+        setValidation(await openValidation(pr1.id, profile));
+        setPR1(await fetchPR1ById(pr1.id));
+        setSubmitting(false);
       } else {
         router.push('/warehouse');
       }
@@ -729,6 +765,14 @@ export default function WarehouseValidationPage() {
         </div>
 
         {/* Read-only: completed validation summary */}
+        {isReadOnly && savedPreparer && (
+          <div className="rounded-md border border-pq-neutral-200 bg-pq-white p-5">
+            <p className="text-xs font-semibold uppercase tracking-wide text-pq-neutral-500">Prepared by · {savedPreparer.pr2_number}</p>
+            <p className="mt-2 text-sm font-medium text-pq-neutral-900">{savedPreparer.prepared_by_name_snapshot || '—'}</p>
+            <p className="mt-1 text-xs text-pq-neutral-500">Saved with this PR2. The name is locked after submission.</p>
+          </div>
+        )}
+        {isReadOnly && savedPreparerError && <p role="alert" className="text-sm text-pq-danger-600">Unable to load the saved preparer name. Please reload.</p>}
         {isReadOnly && (
           <ValidationCompleteBanner validation={validation} />
         )}
@@ -884,7 +928,16 @@ export default function WarehouseValidationPage() {
                         . This cannot be undone.
                       </p>
                       {willCreatePR2 && (
-                        <div>
+                        <div className="space-y-3">
+                          <div>
+                            <Label htmlFor="pr2-prepared-by">Prepared by <span className="text-pq-danger-600">*</span></Label>
+                            <Input id="pr2-prepared-by" className="mt-1.5" value={preparedByName} required
+                              aria-invalid={!!preparerError} aria-describedby={`pr2-preparer-help${preparerError ? ' pr2-preparer-error' : ''}`}
+                              onChange={event => { setPreparedByName(event.target.value); setPreparerError(''); }} disabled={submitting} />
+                            <p id="pr2-preparer-help" className="mt-1 text-xs text-pq-neutral-500">Enter the name of the person preparing this PR2.</p>
+                            {preparerError && <p id="pr2-preparer-error" role="alert" className="mt-1 text-xs text-pq-danger-600">{preparerError}</p>}
+                          </div>
+                          <div>
                           <label className="block text-xs font-semibold text-pq-neutral-500 uppercase tracking-wide mb-1.5">
                             PR2 Number <span className="text-pq-danger-600">*</span>
                           </label>
@@ -905,6 +958,7 @@ export default function WarehouseValidationPage() {
                               ? `Suggested: ${pr2Prefix}${suggestedPR2Sequence} — you may edit this number.`
                               : 'Enter a 4-digit sequence (e.g. 0001).'}
                           </p>
+                          </div>
                         </div>
                       )}
                       <div className="flex flex-wrap items-center gap-3">

@@ -5,7 +5,7 @@ import type { PORequest, POWithItems, POFormValues, POGenerationCandidate } from
 import { fetchRfqQuoteAttachmentsByQuoteIds } from '@/lib/canvassing';
 import type { RfqQuoteAttachment } from '@/types/canvassing';
 import { computeLineVat, aggregateVat } from '@/lib/vat';
-import { resolvePR2RequestType, resolvePR2Priority } from '@/lib/pr2-classification';
+import { resolvePR2RequestType, resolvePR2PriorityByOrigin, fetchPr2IdsByDisplayPriority } from '@/lib/pr2-classification';
 import { requireAuthUserId } from '@/lib/auth-session';
 
 const db = supabase as any;
@@ -30,38 +30,18 @@ export interface POFilters {
   ids?: string[];
   limit?: number;
   offset?: number;
-  /** Rev #9: priority lives on pr1_requests only — resolved via ID-based join chain. */
+  /** Filter on displayed priority (PR1 if linked, else PR2) — see fetchPr2IdsByDisplayPriority. */
   priority?: string;
 }
 
 export async function listPOsWithCount(filters: POFilters = {}): Promise<{ pos: PORequest[]; total_count: number }> {
   const { limit = 25, offset = 0, search, status, departmentId, ids, priority } = filters;
 
-  // Priority pre-filter: ID-based, mirrors resolvePR2Priority()'s precedence
-  // exactly (pr2.priority first, pr1.priority only as a fallback for legacy
-  // rows with no priority of their own) so filter results always agree with
-  // what listPOsWithCount() displays for the same row.
+  // Priority pre-filter on displayed priority (PR1 if linked, else PR2), so
+  // filter results always agree with what listPOsWithCount() displays.
   let priorityPr2Ids: string[] | null = null;
   if (priority && priority !== 'all') {
-    // Primary: any pr2 row whose own priority matches — covers both
-    // PR2-native rows (no pr1_id) and PR1-linked rows, since pr2.priority
-    // always wins when present.
-    const { data: directHits } = await db.from('pr2_requests').select('id').eq('priority', priority);
-    const directIds = ((directHits ?? []) as any[]).map(r => r.id);
-
-    // Fallback: legacy pr2 rows with no priority of their own — resolve via
-    // their linked pr1's priority instead, same as resolvePR2Priority() does.
-    const { data: unsetPr2Rows } = await db.from('pr2_requests').select('id, pr1_id').is('priority', null);
-    const unsetRows = (unsetPr2Rows ?? []) as any[];
-    const fallbackPr1Ids = Array.from(new Set(unsetRows.map(r => r.pr1_id).filter(Boolean)));
-    let fallbackIds: string[] = [];
-    if (fallbackPr1Ids.length > 0) {
-      const { data: pr1Hits } = await db.from('pr1_requests').select('id').eq('priority', priority).in('id', fallbackPr1Ids);
-      const matchingPr1Ids = new Set(((pr1Hits ?? []) as any[]).map(r => r.id));
-      fallbackIds = unsetRows.filter(r => r.pr1_id && matchingPr1Ids.has(r.pr1_id)).map(r => r.id);
-    }
-
-    priorityPr2Ids = Array.from(new Set([...directIds, ...fallbackIds]));
+    priorityPr2Ids = await fetchPr2IdsByDisplayPriority(db, priority);
   }
 
   const buildBaseQuery = () => {
@@ -128,7 +108,7 @@ export async function listPOsWithCount(filters: POFilters = {}): Promise<{ pos: 
     priorityByPr2Id = Object.fromEntries(
       ((pr2s ?? []) as any[]).map(p => [
         p.id,
-        resolvePR2Priority(p, p.pr1_id ? { priority: priorityByPr1Id[p.pr1_id] as 'normal' | 'medium' | 'high' } : null),
+        resolvePR2PriorityByOrigin(p, p.pr1_id ? priorityByPr1Id[p.pr1_id] : undefined),
       ])
     );
     requestTypeByPr2Id = Object.fromEntries(
@@ -236,7 +216,7 @@ export async function fetchPOById(id: string): Promise<POWithItems | null> {
       const { data } = await db.from('pr1_requests').select('priority').eq('id', pr2Res.data.pr1_id).maybeSingle();
       pr1Data = data;
     }
-    pr1_priority = resolvePR2Priority(pr2Res.data, pr1Data);
+    pr1_priority = resolvePR2PriorityByOrigin(pr2Res.data, pr1Data?.priority);
   }
 
   return {

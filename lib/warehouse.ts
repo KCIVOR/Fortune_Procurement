@@ -13,6 +13,7 @@ import type {
 } from '@/types/warehouse';
 import { createNotification, notifyByRole } from '@/lib/notifications';
 import { createPR2FromWarehouseValidation } from '@/lib/pr2-warehouse';
+import { normalizePreparerName } from '@/lib/pr2-preparer';
 
 const db = supabase as any;
 
@@ -535,7 +536,7 @@ export async function submitValidationDecision(
   pr1Id: string,
   values: ValidationFormValues,
   profile: UserProfile,
-  options?: { pr2Number?: string },
+  options?: { pr2Number?: string; preparedByName?: string },
 ): Promise<{ pr2Id: string | null }> {
   const now = new Date().toISOString();
 
@@ -610,6 +611,7 @@ export async function submitValidationDecision(
   // the missing-number error is thrown mid-transaction, leaving the record in a
   // broken read-only state with no PR2 created.
   if (createsPR2) {
+    normalizePreparerName(options?.preparedByName);
     const pr2NumberEarly = options?.pr2Number?.trim() ?? '';
     if (!pr2NumberEarly) {
       throw new Error('PR2 number is required when routing Goods or Services to procurement.');
@@ -669,7 +671,7 @@ export async function submitValidationDecision(
     const pr2Number = options?.pr2Number?.trim() ?? '';
     if (!pr2Number) throw new Error('PR2 number is required when routing Goods/Services to procurement.');
     // Goods/Services final flow: warehouse creates PR2 (sets PR1 → pr2_pending_approval)
-    pr2Id = await createPR2FromWarehouseValidation(pr1Id, validationId, profile, pr2Number);
+    pr2Id = await createPR2FromWarehouseValidation(pr1Id, validationId, profile, pr2Number, normalizePreparerName(options?.preparedByName));
     nextPR1Status = 'pr2_pending_approval';
   } else {
     // sufficient → resolved_internal. (Goods/Services with insufficient items

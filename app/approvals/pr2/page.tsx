@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { PRINT_BLOCKED_MESSAGE, PRINT_BLOCKED_QUERY_KEY, PRINT_BLOCKED_QUERY_VALUE } from '@/lib/print-eligibility';
 import AppShell from '@/components/layout/AppShell';
 import PageHeader from '@/components/shared/PageHeader';
 import EmptyState from '@/components/shared/EmptyState';
@@ -14,8 +16,7 @@ import { KPI_GRID_CLASS } from '@/components/shared/kpi-grid';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import { canActOnPR2Step } from '@/lib/pr2-approvals';
-import { resolvePR2Priority } from '@/lib/pr2-classification';
-import { canActOnRfqStep, getPr2QueueReviewUrl } from '@/lib/rfq-approvals';
+import { canActOnRfqStep, getPr2QueueReviewUrl, resolveRfqPriority } from '@/lib/rfq-approvals';
 import type { ApprovalInstanceStatus } from '@/types/approvals';
 import {
   SquareCheck as CheckSquare,
@@ -25,6 +26,7 @@ import {
   XCircle,
   ArrowRight,
   RotateCcw,
+  Printer,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import PriorityChip from '@/components/shared/PriorityChip';
@@ -78,6 +80,8 @@ const STATUS_FILTER_MAP: Record<StatusFilter, RowStatus[] | null> = {
 
 export default function PR2ApprovalsPage() {
   const { profile } = useAuth();
+  // Item 6: a blocked direct print link lands here for roles without PR2 detail access.
+  const printBlocked = useSearchParams()?.get(PRINT_BLOCKED_QUERY_KEY) === PRINT_BLOCKED_QUERY_VALUE;
   const [allRows, setAllRows] = useState<PR2ApprovalRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -248,10 +252,10 @@ export default function PR2ApprovalsPage() {
             displayStatus = 'active';
           }
 
-          const priority = resolvePR2Priority(
-            pr2,
-            pr2.pr1_id && pr1PriorityMap[pr2.pr1_id] ? { priority: pr1PriorityMap[pr2.pr1_id] as 'normal' | 'medium' | 'high' } : null
-          );
+          const priority = // PR1-linked: live PR1 priority (its PR2 copy can be stale). PR2-native: PR2.
+          // If the PR1 is not readable for this user, keep the PR2 copy as before.
+          resolveRfqPriority(pr2.pr1_id, pr2.pr1_id ? pr1PriorityMap[pr2.pr1_id] : undefined, pr2.priority)
+            ?? pr2.priority ?? 'normal';
 
           rows.push({
             pr2_id: pr2.id,
@@ -307,10 +311,10 @@ export default function PR2ApprovalsPage() {
             displayStatus = 'active';
           }
 
-          const priority = resolvePR2Priority(
-            pr2,
-            pr2.pr1_id && pr1PriorityMap[pr2.pr1_id] ? { priority: pr1PriorityMap[pr2.pr1_id] as 'normal' | 'medium' | 'high' } : null
-          );
+          const priority = // PR1-linked: live PR1 priority (its PR2 copy can be stale). PR2-native: PR2.
+          // If the PR1 is not readable for this user, keep the PR2 copy as before.
+          resolveRfqPriority(pr2.pr1_id, pr2.pr1_id ? pr1PriorityMap[pr2.pr1_id] : undefined, pr2.priority)
+            ?? pr2.priority ?? 'normal';
 
           rows.push({
             pr2_id: pr2.id,
@@ -466,6 +470,13 @@ export default function PR2ApprovalsPage() {
         title="PR2 Requests"
         description="PR2 sign-off and supplier canvassing approvals assigned to your step."
       />
+
+      {printBlocked && (
+        <div role="status" className="mb-4 flex items-center gap-2 px-4 py-2.5 rounded-md bg-pq-neutral-50 border border-pq-neutral-200">
+          <Printer className="w-4 h-4 text-pq-neutral-500 shrink-0" />
+          <span className="text-sm text-pq-neutral-700">{PRINT_BLOCKED_MESSAGE}</span>
+        </div>
+      )}
 
       {stats.revision > 0 && (
         <div className="mb-4 flex items-center gap-2 px-4 py-2.5 rounded-md bg-pq-warning-50 border border-pq-warning-200">

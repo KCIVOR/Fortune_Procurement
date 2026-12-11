@@ -9,6 +9,7 @@ import type {
   DeliveryFollowUpValues,
 } from '@/types/delivery';
 import { createNotification, notifyByRole } from '@/lib/notifications';
+import { resolvePR2PriorityByOrigin, fetchPr2IdsByDisplayPriority } from '@/lib/pr2-classification';
 
 const db = supabase as any;
 
@@ -111,21 +112,16 @@ export async function fetchDeliveryQueuePaged(params: {
   limit: number;
   offset: number;
   search?: string;
-  /** Rev #9: priority lives on pr1_requests only — resolved/filtered via ID-based join chain. */
+  /** Filter on displayed priority (PR1 if linked, else PR2) — see fetchPr2IdsByDisplayPriority. */
   priority?: string;
 }): Promise<{ deliveries: Delivery[]; total_count: number }> {
   const { mode, requisitionerId, requisitionerName, statusTab, limit, offset, search, priority } = params;
 
-  // Priority pre-filter: pr1 -> pr2 -> po -> deliveries, ID-based.
+  // Priority pre-filter: displayed priority -> pr2 -> po -> deliveries, ID-based.
+  // Includes PR2-native (Raw Materials / Planning Services) deliveries.
   let priorityPoIds: string[] | null = null;
   if (priority && priority !== 'all') {
-    const { data: pr1Hits } = await db.from('pr1_requests').select('id').eq('priority', priority);
-    const pr1Ids = ((pr1Hits ?? []) as any[]).map(r => r.id);
-    let pr2Ids: string[] = [];
-    if (pr1Ids.length > 0) {
-      const { data: pr2Hits } = await db.from('pr2_requests').select('id').in('pr1_id', pr1Ids);
-      pr2Ids = ((pr2Hits ?? []) as any[]).map(r => r.id);
-    }
+    const pr2Ids = await fetchPr2IdsByDisplayPriority(db, priority);
     let poIds: string[] = [];
     if (pr2Ids.length > 0) {
       const { data: poHits } = await db.from('po_requests').select('id').in('pr2_id', pr2Ids);
@@ -190,7 +186,7 @@ export async function fetchDeliveryQueuePaged(params: {
     const pr2Ids = Array.from(new Set((poData ?? []).map((p: any) => p.pr2_id).filter(Boolean)));
 
     const { data: pr2Data } = pr2Ids.length > 0
-      ? await db.from('pr2_requests').select('id, pr1_id, request_type').in('id', pr2Ids)
+      ? await db.from('pr2_requests').select('id, pr1_id, request_type, priority').in('id', pr2Ids)
       : { data: [] as any[] };
     const pr1Ids = Array.from(new Set((pr2Data ?? []).map((p: any) => p.pr1_id).filter(Boolean)));
 
@@ -211,10 +207,11 @@ export async function fetchDeliveryQueuePaged(params: {
     for (const d of rows) {
       const pr2Id = pr2IdByPoId[d.po_id];
       const pr2 = pr2Id ? pr2ById[pr2Id] : undefined;
-      // request_type reads pr2.request_type directly — priority stays PR1-only.
+      // request_type reads pr2.request_type directly. Priority follows origin:
+      // PR1 if linked, else the PR2's own (Raw Materials / Planning Services).
       const resolvedType = pr2?.request_type;
       if (resolvedType) d.request_type = resolvedType;
-      (d as any).priority = pr2?.pr1_id ? (pr1PriorityById[pr2.pr1_id] ?? 'normal') : 'normal';
+      (d as any).priority = pr2 ? resolvePR2PriorityByOrigin(pr2, pr2.pr1_id ? pr1PriorityById[pr2.pr1_id] : undefined) : 'normal';
     }
   }
 

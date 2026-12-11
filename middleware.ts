@@ -5,6 +5,13 @@ import {
   isRoleAllowedForPath,
 } from '@/config/route-access';
 import { createMiddlewareSupabaseClient } from '@/lib/supabase/middleware';
+import {
+  fetchPrintEligibility,
+  parsePrPrintPath,
+  PRINT_BLOCKED_QUERY_KEY,
+  PRINT_BLOCKED_QUERY_VALUE,
+  type PrPrintRoute,
+} from '@/lib/print-eligibility';
 import type { AppRole } from '@/types/auth';
 
 function loginRedirect(request: NextRequest): NextResponse {
@@ -106,7 +113,11 @@ export async function middleware(request: NextRequest) {
     return redirectInactiveUser(request, response);
   }
 
-  if (decision.kind === 'authenticated') {
+  // PR print routes always continue to the print-approval gate below, even
+  // when the route itself only needs a session.
+  const printRoute = parsePrPrintPath(pathname);
+
+  if (decision.kind === 'authenticated' && !printRoute) {
     return response;
   }
 
@@ -124,7 +135,37 @@ export async function middleware(request: NextRequest) {
     return deniedRedirect(request);
   }
 
+  // Item 6: PR1/PR2 print forms only after Director approval of the related RFQ.
+  if (printRoute) {
+    const eligibility = await fetchPrintEligibility(supabase, printRoute.kind, printRoute.id);
+    if (!eligibility.allowed) {
+      return printBlockedRedirect(request, response, printRoute, identity);
+    }
+    response.headers.set('Cache-Control', 'private, no-store');
+  }
+
   return response;
+}
+
+/** Send a blocked print request back to a page this role may open; the page explains why. */
+function printBlockedRedirect(
+  request: NextRequest,
+  response: NextResponse,
+  route: PrPrintRoute,
+  identity: { role: AppRole; position: string | null },
+): NextResponse {
+  const target = route.fallbackPaths.find(p => isRoleAllowedForPath(p, identity.role, identity.position))
+    ?? '/dashboard';
+  const url = request.nextUrl.clone();
+  url.pathname = target;
+  url.search = '';
+  url.searchParams.set(PRINT_BLOCKED_QUERY_KEY, PRINT_BLOCKED_QUERY_VALUE);
+  const redirect = NextResponse.redirect(url);
+  response.cookies.getAll().forEach(({ name, value }) => {
+    redirect.cookies.set(name, value);
+  });
+  redirect.headers.set('Cache-Control', 'private, no-store');
+  return redirect;
 }
 
 export const config = {

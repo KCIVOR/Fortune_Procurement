@@ -14,7 +14,7 @@ import { fetchPR1Attachments } from '@/lib/pr1';
 import type { PR1Attachment } from '@/types/pr1';
 import { fetchPR2ItemAttachments } from '@/lib/pr2-planning';
 import type { PR2ItemAttachment } from '@/types/pr2';
-import { resolvePR2RequestType, resolvePR2Priority } from '@/lib/pr2-classification';
+import { resolvePR2RequestType, resolvePR2PriorityByOrigin } from '@/lib/pr2-classification';
 import { fetchWarehouseRemarksForPr1 } from '@/lib/pr2';
 import { EMPTY_WAREHOUSE_REMARKS, mergeWarehouseRemarksIntoPr2Items, type WarehouseRemarksForPr1 } from '@/lib/warehouse-pr2-remarks';
 
@@ -244,10 +244,7 @@ export async function fetchPR2ApprovalQueue(): Promise<PR2ApprovalQueueRow[]> {
     );
     if (!pr2 || !step) return [];
 
-    const priority = resolvePR2Priority(
-      pr2,
-      pr2.pr1_id && pr1PriorityMap[pr2.pr1_id] ? { priority: pr1PriorityMap[pr2.pr1_id] as 'normal' | 'medium' | 'high' } : null
-    );
+    const priority = resolvePR2PriorityByOrigin(pr2, pr2.pr1_id ? pr1PriorityMap[pr2.pr1_id] : undefined);
     const requestType = resolvePR2RequestType(pr2, pr2.pr1_id ? { request_type: pr1TypeMap[pr2.pr1_id] } : null);
 
     return [{
@@ -444,7 +441,7 @@ export async function fetchPR2ApprovalDetail(
       : Promise.resolve({}),
   ]) as [Record<string, RfqQuoteAttachment[]>, Record<string, PR1Attachment[]>, WarehouseRemarksForPr1, Record<string, PR2ItemAttachment[]>];
 
-  const priority = resolvePR2Priority(pr2 as any, (pr1Res.data as any) ?? null);
+  const priority = resolvePR2PriorityByOrigin(pr2 as any, (pr1Res.data as any)?.priority);
   const requestType = resolvePR2RequestType(pr2 as any, (pr1Res.data as any) ?? null);
 
   let preparer: PR2ApprovalDetail['preparer'] = null;

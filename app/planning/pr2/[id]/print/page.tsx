@@ -6,6 +6,10 @@ import { fetchPR2ForPrint } from '@/lib/pr2';
 import { fetchPR2ApprovalDetailByPR2Id } from '@/lib/pr2-approvals';
 import { latestActionForStep } from '@/lib/print-approval-signatures';
 import ApprovalStatusMark from '@/components/print/ApprovalStatusMark';
+import PR2PreparerSignature from '@/components/print/PR2PreparerSignature';
+import PrintEligibilityNotice from '@/components/print/PrintEligibilityNotice';
+import { usePrintEligibility } from '@/hooks/use-print-eligibility';
+import { hasWarehousePreparer } from '@/lib/pr2-preparer';
 import type { PR2WithItems } from '@/types/pr2';
 import { PR2_STATUS_LABELS } from '@/types/pr2';
 import type { ApprovalActionRecord, PR2ApprovalDetail, WorkflowStep } from '@/types/approvals';
@@ -50,9 +54,12 @@ export default function RawMaterialPR2PrintPage() {
   const [pr2, setPR2] = useState<PR2WithItems | null>(null);
   const [approvalDetail, setApprovalDetail] = useState<PR2ApprovalDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  // Item 6: nothing is loaded, shown or auto-printed until print is allowed.
+  const printCheck = usePrintEligibility('PR2', id);
+  const printAllowed = printCheck.status === 'allowed';
 
   useEffect(() => {
-    if (!id) return;
+    if (!id || !printAllowed) return;
     (async () => {
       const [pr2Row, approval] = await Promise.all([
         fetchPR2ForPrint(id),
@@ -61,13 +68,18 @@ export default function RawMaterialPR2PrintPage() {
       setPR2(pr2Row);
       setApprovalDetail(approval);
     })().finally(() => setLoading(false));
-  }, [id]);
+  }, [id, printAllowed]);
 
   useEffect(() => {
-    if (!loading && pr2) {
-      setTimeout(() => window.print(), 300);
+    if (!loading && pr2 && printAllowed) {
+      const timer = setTimeout(() => window.print(), 300);
+      return () => clearTimeout(timer);
     }
-  }, [loading, pr2]);
+  }, [loading, pr2, printAllowed]);
+
+  if (printCheck.status !== 'allowed') {
+    return <PrintEligibilityNotice state={printCheck} onRetry={printCheck.retry} />;
+  }
 
   if (loading) {
     return (
@@ -259,6 +271,7 @@ export default function RawMaterialPR2PrintPage() {
           <tbody>
             <tr>
               <td style={{ width: '34%', border: '1px solid #000', borderTop: 'none', padding: '6px 8px', fontSize: 9, verticalAlign: 'top' }}>
+                {hasWarehousePreparer(pr2) ? <PR2PreparerSignature pr2={pr2} /> : <>
                 <div style={{ fontWeight: 'bold', marginBottom: 20 }}>Requested By:</div>
                 <div style={{ borderTop: '1px solid #000', paddingTop: 3 }}>
                   <div style={{ fontWeight: 'bold' }}>{pr2.requisitioner_name_snapshot}</div>
@@ -267,6 +280,7 @@ export default function RawMaterialPR2PrintPage() {
                     {format(new Date(pr2.created_at), 'MM/dd/yyyy hh:mm a')}
                   </div>
                 </div>
+                </>}
               </td>
               <td style={{ width: '33%', border: '1px solid #000', borderTop: 'none', padding: '6px 8px', fontSize: 9, verticalAlign: 'top' }}>
                 <div style={{ fontWeight: 'bold', marginBottom: 20 }}>Reviewed and Noted By:</div>

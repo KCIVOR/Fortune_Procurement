@@ -8,6 +8,10 @@ import { canViewCommercialPricing, formatCommercialAmount } from '@/lib/price-vi
 import { fetchPR2ApprovalDetailByPR2Id } from '@/lib/pr2-approvals';
 import { latestActionForStep } from '@/lib/print-approval-signatures';
 import ApprovalStatusMark from '@/components/print/ApprovalStatusMark';
+import PR2PreparerSignature from '@/components/print/PR2PreparerSignature';
+import PrintEligibilityNotice from '@/components/print/PrintEligibilityNotice';
+import { usePrintEligibility } from '@/hooks/use-print-eligibility';
+import { hasWarehousePreparer } from '@/lib/pr2-preparer';
 import type { PR2WithItems } from '@/types/pr2';
 import type { PR2ApprovalDetail, ApprovalActionRecord, WorkflowStep } from '@/types/approvals';
 import { format } from 'date-fns';
@@ -70,9 +74,12 @@ export default function PR2PrintPage() {
   const [pr2, setPR2] = useState<PR2WithItems | null>(null);
   const [detail, setDetail] = useState<PR2ApprovalDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  // Item 6: nothing is loaded, shown or auto-printed until print is allowed.
+  const printCheck = usePrintEligibility('PR2', id);
+  const printAllowed = printCheck.status === 'allowed';
 
   useEffect(() => {
-    if (!id) return;
+    if (!id || !printAllowed) return;
 
     async function load() {
       const pr2Data = await fetchPR2ForPrint(id as string);
@@ -89,13 +96,18 @@ export default function PR2PrintPage() {
     }
 
     load().finally(() => setLoading(false));
-  }, [id]);
+  }, [id, printAllowed]);
 
   useEffect(() => {
-    if (!loading && pr2) {
-      setTimeout(() => window.print(), 300);
+    if (!loading && pr2 && printAllowed) {
+      const timer = setTimeout(() => window.print(), 300);
+      return () => clearTimeout(timer);
     }
-  }, [loading, pr2]);
+  }, [loading, pr2, printAllowed]);
+
+  if (printCheck.status !== 'allowed') {
+    return <PrintEligibilityNotice state={printCheck} onRetry={printCheck.retry} />;
+  }
 
   if (loading) {
     return (
@@ -384,6 +396,7 @@ export default function PR2PrintPage() {
                 <SignatureCell key={i} slot={slot} width={slotWidth} />
               ))}
             </tr>
+            {hasWarehousePreparer(pr2) && <tr><td colSpan={signatureSlots.length} style={{ border: '1px solid #000', borderTop: 'none', padding: '6px 8px', fontSize: 9 }}><PR2PreparerSignature pr2={pr2} /></td></tr>}
           </tbody>
         </table>
 

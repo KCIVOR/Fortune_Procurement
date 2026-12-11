@@ -39,6 +39,23 @@ export function canActOnRfqStep(
   return true;
 }
 
+type RfqPriority = 'normal' | 'medium' | 'high';
+
+/**
+ * Priority source follows the request's origin, matching how priority is
+ * edited (app/pr2/[id]/page.tsx): a PR1-linked request keeps PR1 as the live
+ * source (its PR2 copy can be stale after updatePR1Priority); a PR2-native
+ * request (Raw Materials / Planning-direct) has no PR1, so PR2 is the source.
+ */
+export function resolveRfqPriority(
+  pr1Id: string | null | undefined,
+  pr1Priority: string | null | undefined,
+  pr2Priority: string | null | undefined,
+): RfqPriority | undefined {
+  if (pr1Id) return (pr1Priority ?? undefined) as RfqPriority | undefined;
+  return (pr2Priority ?? undefined) as RfqPriority | undefined;
+}
+
 /** Active RFQ canvassing approvals surfaced on the PR2 Requests queue (Goods continuation). */
 export async function fetchRfqCanvassingApprovalQueue(): Promise<PR2ApprovalQueueRow[]> {
   const { data: instances, error: instErr } = await db
@@ -82,7 +99,7 @@ export async function fetchRfqCanvassingApprovalQueue(): Promise<PR2ApprovalQueu
 
   const { data: pr2s, error: pr2Err } = pr2Ids.length
     ? await db.from('pr2_requests')
-        .select('id, pr2_number, pr1_id, request_type, requisitioner_name_snapshot, department_name_snapshot, department_id, purpose, date_required, status')
+        .select('id, pr2_number, pr1_id, request_type, requisitioner_name_snapshot, department_name_snapshot, department_id, purpose, date_required, status, priority')
         .in('id', pr2Ids)
     : { data: [], error: null };
   if (pr2Err) throw pr2Err;
@@ -137,7 +154,7 @@ export async function fetchRfqCanvassingApprovalQueue(): Promise<PR2ApprovalQueu
       step_role_required:          step.role_required,
       step_action_label:           step.action_label,
       step_is_final:               step.is_final,
-      pr1_priority:                pr2.pr1_id ? pr1PriorityMap[pr2.pr1_id] as 'normal' | 'medium' | 'high' : undefined,
+      pr1_priority:                resolveRfqPriority(pr2.pr1_id, pr2.pr1_id ? pr1PriorityMap[pr2.pr1_id] : undefined, pr2.priority),
       request_type:                resolvePR2RequestType(pr2, pr2.pr1_id ? { request_type: pr1TypeMap[pr2.pr1_id] } : null),
     }];
   });
@@ -282,7 +299,7 @@ export async function fetchRfqApprovalDetail(instanceId: string) {
       : Promise.resolve({ data: null }),
     rfq.pr2_id
       ? db.from('pr2_requests')
-          .select('id, pr2_number, status, request_type, requisitioner_name_snapshot, department_name_snapshot, department_id, purpose, date_required')
+          .select('id, pr2_number, status, request_type, requisitioner_name_snapshot, department_name_snapshot, department_id, purpose, date_required, priority')
           .eq('id', rfq.pr2_id)
           .maybeSingle()
       : Promise.resolve({ data: null }),
@@ -324,7 +341,7 @@ export async function fetchRfqApprovalDetail(instanceId: string) {
     department_id:               pr1Data?.department_id ?? pr2Data?.department_id ?? null,
     purpose:                     pr1Data?.purpose ?? pr2Data?.purpose ?? '',
     date_required:               pr1Data?.date_required ?? pr2Data?.date_required ?? '',
-    pr1_priority:                pr1Data?.priority as 'normal' | 'medium' | 'high' | undefined,
+    pr1_priority:                resolveRfqPriority(rfq.pr1_id, pr1Data?.priority, pr2Data?.priority),
     pr2_id:                      pr2Data?.id ?? rfq.pr2_id ?? null,
     pr2_number:                  pr2Data?.pr2_number ?? null,
     pr2_status:                  pr2Data?.status ?? null,

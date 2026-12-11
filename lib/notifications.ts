@@ -1,7 +1,42 @@
 import { supabase } from '@/lib/supabase';
 import type { NotificationType, Notification } from '@/types/database';
+import type { NotificationBaseline, NotificationCursor } from '@/lib/notification-delivery';
 
 const db = supabase as any;
+
+/** Database watermark and every existing ID at that timestamp; no historical toast replay. */
+export async function fetchNotificationDeliveryBaseline(userId: string): Promise<NotificationBaseline[]> {
+  const { data: newest, error } = await db.from('notifications').select('id,user_id,created_at')
+    .eq('user_id', userId).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1);
+  if (error) throw error;
+  if (!newest?.length) return [];
+  const rows: NotificationBaseline[] = [];
+  let afterId: string | null = null;
+  while (true) {
+    let query = db.from('notifications').select('id,user_id,created_at').eq('user_id', userId)
+      .eq('created_at', newest[0].created_at).order('id', { ascending: true }).limit(100);
+    if (afterId) query = query.gt('id', afterId);
+    const { data, error: pageError } = await query;
+    if (pageError) throw pageError;
+    const page = (data ?? []) as NotificationBaseline[];
+    rows.push(...page);
+    if (page.length < 100) return rows;
+    afterId = page[page.length - 1].id;
+  }
+}
+
+/** Inclusive timestamp + keyset cursor preserves ties and drains beyond dropdown limits. */
+export async function fetchNotificationDeliveryPage(
+  userId: string, since: string | null, after: NotificationCursor | null,
+): Promise<Notification[]> {
+  let query = db.from('notifications').select('*').eq('user_id', userId)
+    .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(100);
+  if (since) query = query.gte('created_at', since);
+  if (after) query = query.or(`created_at.gt.${after.created_at},and(created_at.eq.${after.created_at},id.gt.${after.id})`);
+  const { data, error } = await query;
+  if (error) throw error;
+  return (data ?? []) as Notification[];
+}
 
 // ─── Read-side helpers ────────────────────────────────────────────────────────
 

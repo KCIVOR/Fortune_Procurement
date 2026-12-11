@@ -226,6 +226,7 @@ export const PR1_LIFECYCLE_FILTER_OPTIONS: ReadonlyArray<{ value: string; label:
  */
 export async function fetchPR1LifecycleSummaries(
   pr1Rows: Array<{ id: string; status: PR1Status }>,
+  options: { strict?: boolean } = {},
 ): Promise<Record<string, PR1LifecycleSummary>> {
   const empty: Record<string, PR1LifecycleSummary> = {};
   if (pr1Rows.length === 0) return empty;
@@ -235,10 +236,15 @@ export async function fetchPR1LifecycleSummaries(
     pr1Rows.map(r => [r.id, r.status]),
   );
 
-  const [{ data: pr2Rows }, { data: rfqRows }] = await Promise.all([
+  const [pr2Res, rfqRes] = await Promise.all([
     db.from('pr2_requests').select('id, pr1_id, status').in('pr1_id', pr1Ids),
     db.from('rfq_batches').select('pr1_id, status').in('pr1_id', pr1Ids),
   ]);
+
+  if (options.strict && pr2Res.error) throw pr2Res.error;
+  if (options.strict && rfqRes.error) throw rfqRes.error;
+  const pr2Rows = pr2Res.data;
+  const rfqRows = rfqRes.data;
 
   const pr2List = (pr2Rows ?? []) as { id: string; pr1_id: string; status: string }[];
   const pr2Ids = pr2List.map(r => r.id);
@@ -259,10 +265,11 @@ export async function fetchPR1LifecycleSummaries(
   let allPos: { id: string; pr2_id: string; status: string }[] = [];
 
   if (pr2Ids.length > 0) {
-    const { data: poRows } = await db
+    const { data: poRows, error: poError } = await db
       .from('po_requests')
       .select('id, pr2_id, status')
       .in('pr2_id', pr2Ids);
+    if (options.strict && poError) throw poError;
     allPos = (poRows ?? []) as { id: string; pr2_id: string; status: string }[];
     for (const po of allPos) {
       const list = pr2ToPos.get(po.pr2_id) ?? [];
@@ -275,10 +282,11 @@ export async function fetchPR1LifecycleSummaries(
   const deliveriesByPo = new Map<string, { id: string; po_id: string; status: string }[]>();
 
   if (poIds.length > 0) {
-    const { data: delRows } = await db
+    const { data: delRows, error: deliveryError } = await db
       .from('deliveries')
       .select('id, po_id, status')
       .in('po_id', poIds);
+    if (options.strict && deliveryError) throw deliveryError;
     for (const d of (delRows ?? []) as { id: string; po_id: string; status: string }[]) {
       const list = deliveriesByPo.get(d.po_id) ?? [];
       list.push(d);
@@ -299,10 +307,11 @@ export async function fetchPR1LifecycleSummaries(
 
   const grnByDeliveryId = new Map<string, { status: string }>();
   if (deliveryIds.length > 0) {
-    const { data: grnRows } = await db
+    const { data: grnRows, error: grnError } = await db
       .from('grn_receipts')
       .select('delivery_id, status')
       .in('delivery_id', deliveryIds);
+    if (options.strict && grnError) throw grnError;
     for (const g of (grnRows ?? []) as { delivery_id: string; status: string }[]) {
       const prev = grnByDeliveryId.get(g.delivery_id);
       if (!prev || (g.status === 'closed' && prev.status !== 'closed')) {

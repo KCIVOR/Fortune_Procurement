@@ -14,7 +14,7 @@ import { KPI_GRID_CLASS } from '@/components/shared/kpi-grid';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import { canActOnPOStep } from '@/lib/po-approvals';
-import { resolvePR2Priority } from '@/lib/pr2-classification';
+import { resolvePR2PriorityByOrigin } from '@/lib/pr2-classification';
 import type { ApprovalInstanceStatus } from '@/types/approvals';
 import {
   SquareCheck as CheckSquare,
@@ -153,7 +153,7 @@ export default function POApprovalsPage() {
 
         // PR2-native POs (raw material / Planning-direct services, no pr1_id)
         // carry priority on pr2_requests directly; goods/services POs still
-        // hop through pr1_requests. resolvePR2Priority() below picks the
+        // hop through pr1_requests. resolvePR2PriorityByOrigin() below picks the
         // right source. request_type reads pr2.request_type directly (a
         // PR1-only hop would silently default raw material to 'goods').
         const pr1Ids = Array.from(new Set(
@@ -215,10 +215,7 @@ export default function POApprovalsPage() {
           const pr2ForPo = po.pr2_id ? pr2Map[po.pr2_id] : undefined;
           const pr1Id = pr2ForPo?.pr1_id ?? undefined;
           const pr1Priority = pr2ForPo
-            ? resolvePR2Priority(
-                pr2ForPo,
-                pr1Id && pr1PriorityMap[pr1Id] ? { priority: pr1PriorityMap[pr1Id] as 'normal' | 'medium' | 'high' } : null,
-              )
+            ? resolvePR2PriorityByOrigin(pr2ForPo, pr1Id ? pr1PriorityMap[pr1Id] : undefined)
             : undefined;
           const requestType = po.pr2_id ? pr2Map[po.pr2_id]?.request_type : undefined;
 

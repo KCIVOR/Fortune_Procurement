@@ -8,7 +8,7 @@ import type { PR1Attachment } from '@/types/pr1';
 import { fetchPR2ItemAttachments } from '@/lib/pr2-planning';
 import type { RfqQuoteAttachment } from '@/types/canvassing';
 import { getVatSettings, computeLineVat, aggregateVat } from '@/lib/vat';
-import { resolvePR2RequestType, resolvePR2Priority } from '@/lib/pr2-classification';
+import { resolvePR2RequestType, resolvePR2PriorityByOrigin, fetchPr2IdsByDisplayPriority } from '@/lib/pr2-classification';
 import {
   EMPTY_WAREHOUSE_REMARKS,
   mergeWarehouseRemarksIntoPr2Items,
@@ -44,29 +44,26 @@ export async function fetchPR2s(options: {
   status?: string;
   search?: string;
   departmentId?: string;
-  /** Rev #9: priority lives on pr1_requests only — resolved via ID-based join. */
+  /** Filter on displayed priority (PR1 if linked, else PR2) — see fetchPr2IdsByDisplayPriority. */
   priority?: string;
 }): Promise<{ pr2s: PR2Request[]; total_count: number }> {
   const { limit, offset, status, search, departmentId, priority } = options;
 
-  // Priority pre-filter: resolve matching pr1 ids first (ID-based, never pr1_number text).
-  let priorityPr1Ids: string[] | null = null;
+  // Priority pre-filter by displayed priority (ID-based, never pr1_number text).
+  // Includes PR2-native rows, which have no pr1_id.
+  let priorityPr2Ids: string[] | null = null;
   if (priority && priority !== 'all') {
-    const { data: pr1Hits } = await db
-      .from('pr1_requests')
-      .select('id')
-      .eq('priority', priority);
-    priorityPr1Ids = ((pr1Hits ?? []) as any[]).map(r => r.id);
+    priorityPr2Ids = await fetchPr2IdsByDisplayPriority(db, priority);
   }
 
   const buildBaseQuery = () => {
     let q = db.from('pr2_requests').select('*');
 
-    if (priorityPr1Ids !== null) {
-      if (priorityPr1Ids.length === 0) {
+    if (priorityPr2Ids !== null) {
+      if (priorityPr2Ids.length === 0) {
         q = q.eq('id', '00000000-0000-0000-0000-000000000000');
       } else {
-        q = q.in('pr1_id', priorityPr1Ids);
+        q = q.in('id', priorityPr2Ids);
       }
     }
 
@@ -110,10 +107,7 @@ export async function fetchPR2s(options: {
   return {
     pr2s: rows.map(r => ({
       ...r,
-      pr1_priority: resolvePR2Priority(
-        r,
-        r.pr1_id && priorityByPr1Id[r.pr1_id] ? { priority: priorityByPr1Id[r.pr1_id] as 'normal' | 'medium' | 'high' } : null
-      ),
+      pr1_priority: resolvePR2PriorityByOrigin(r, r.pr1_id ? priorityByPr1Id[r.pr1_id] : undefined),
     })) as PR2Request[],
     total_count: countRes.count ?? 0,
   };
@@ -178,7 +172,7 @@ export async function fetchPR2ById(id: string): Promise<PR2WithItems | null> {
   // Phase 1 (Raw Mats): pr2.request_type is now the source of truth; the PR1
   // join is only a fallback for rows generated before the column existed.
   const request_type = resolvePR2RequestType(pr2, (pr1Res.data as any) ?? null);
-  const pr1_priority = resolvePR2Priority(pr2, (pr1Res.data as any) ?? null);
+  const pr1_priority = resolvePR2PriorityByOrigin(pr2, (pr1Res.data as any)?.priority);
   return {
     ...pr2,
     request_type,
@@ -264,7 +258,7 @@ export async function fetchPR2ForPrint(id: string): Promise<PR2WithItems | null>
   }));
 
   const request_type = resolvePR2RequestType(pr2, (pr1Res.data as any) ?? null);
-  const pr1_priority = resolvePR2Priority(pr2, (pr1Res.data as any) ?? null);
+  const pr1_priority = resolvePR2PriorityByOrigin(pr2, (pr1Res.data as any)?.priority);
   return {
     ...pr2,
     request_type,

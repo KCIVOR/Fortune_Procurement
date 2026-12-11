@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
 import { Bell, Check, Undo2, ChevronDown, Loader2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useAuth } from '@/context/AuthContext';
@@ -12,7 +14,10 @@ import {
   markNotificationRead,
   markNotificationUnread,
   markAllNotificationsRead,
+  fetchNotificationDeliveryBaseline,
+  fetchNotificationDeliveryPage,
 } from '@/lib/notifications';
+import { createNotificationDelivery, safeNotificationPath } from '@/lib/notification-delivery';
 import type { Notification } from '@/types/database';
 import CountBadge from '@/components/ui/CountBadge';
 
@@ -25,6 +30,9 @@ const TYPE_DOT: Record<string, string> = {
 
 export default function NotificationBell() {
   const { profile } = useAuth();
+  const router = useRouter();
+  const currentUserId = useRef(profile?.id);
+  currentUserId.current = profile?.id;
 
   const [open, setOpen]                     = useState(false);
   const [notifications, setNotifications]   = useState<Notification[]>([]);
@@ -38,48 +46,74 @@ export default function NotificationBell() {
   // Number of notifications to fetch per page
   const PAGE_SIZE = 20;
 
-  // Fetch unread count on mount
+  // One recipient-scoped channel and fallback share arrival claims. Initial history is silent.
   useEffect(() => {
-    if (!profile) return;
-    fetchUnreadNotificationCount(profile.id)
-      .then(count => setUnreadCount(count))
-      .catch(() => {});
-  }, [profile]);
-
-  // Polling interval: refresh unread count every 30 seconds
-  useEffect(() => {
-    if (!profile) return;
-
-    const interval = setInterval(() => {
-      fetchUnreadNotificationCount(profile.id)
-        .then(count => setUnreadCount(count))
-        .catch(() => {});
-    }, 30_000);
-
-    return () => clearInterval(interval);
-  }, [profile]);
-
-  // Realtime subscription: instant update when new notification arrives
-  useEffect(() => {
-    if (!profile) return;
-
+    const userId = profile?.id;
+    if (!userId) return;
+    let active = true;
+    let initializing: Promise<void> | null = null;
+    let countGeneration = 0;
+    const toastIds = new Set<string>();
+    setOpen(false);
+    setNotifications([]);
+    setUnreadCount(0);
+    setLoading(false);
+    setLoadingOlder(false);
+    const delivery = createNotificationDelivery(userId, row => {
+      if (!active || currentUserId.current !== userId) return;
+      const id = `notification:${userId}:${row.id}`;
+      toastIds.add(id);
+      const path = safeNotificationPath(row.action_url);
+      toast(row.title, {
+        id, description: row.body, closeButton: true, duration: 8_000,
+        icon: <Bell className="h-4 w-4 text-pq-primary-600" />,
+        classNames: {
+          toast: '!border-pq-neutral-200 !bg-pq-white !text-pq-neutral-900',
+          description: '!text-pq-neutral-600 break-words [overflow-wrap:anywhere]',
+          title: 'break-words [overflow-wrap:anywhere]',
+          actionButton: '!bg-pq-primary-600 !text-white',
+        },
+        action: path ? { label: 'View', onClick: () => {
+          if (!active || currentUserId.current !== userId) return;
+          // Only explicit opening marks read; showing/closing a popup never does.
+          void markNotificationRead(row.id).then(refreshCount).catch(() => {});
+          toast.dismiss(id);
+          setOpen(false);
+          router.push(path);
+        } } : undefined,
+      });
+    });
     const refreshCount = () => {
-      fetchUnreadNotificationCount(profile.id)
-        .then(count => setUnreadCount(count))
+      const generation = ++countGeneration;
+      return fetchUnreadNotificationCount(userId)
+        .then(count => { if (active && currentUserId.current === userId && generation === countGeneration) setUnreadCount(count); })
         .catch(() => {});
     };
-
+    const sync = async () => {
+      try {
+        if (!delivery.initialized) {
+          if (!initializing) initializing = fetchNotificationDeliveryBaseline(userId)
+            .then(rows => { if (active) delivery.initialize(rows); })
+            .finally(() => { initializing = null; });
+          await initializing;
+        }
+        if (active) await delivery.catchUp((since, after) => fetchNotificationDeliveryPage(userId, since, after));
+      } catch { /* Retry on reconnect or the existing 30-second fallback. */ }
+    };
     const channel = supabase
-      .channel(`notifications:${profile.id}`)
+      .channel(`notifications:${userId}`)
       .on(
         'postgres_changes',
         {
           event: 'INSERT',
           schema: 'public',
           table: 'notifications',
-          filter: `user_id=eq.${profile.id}`,
+          filter: `user_id=eq.${userId}`,
         },
-        refreshCount
+        payload => {
+          delivery.receive('INSERT', payload.new as Notification);
+          void refreshCount();
+        }
       )
       .on(
         'postgres_changes',
@@ -87,16 +121,24 @@ export default function NotificationBell() {
           event: 'UPDATE',
           schema: 'public',
           table: 'notifications',
-          filter: `user_id=eq.${profile.id}`,
+          filter: `user_id=eq.${userId}`,
         },
         refreshCount
       )
-      .subscribe();
+      .subscribe(status => { if (status === 'SUBSCRIBED') void sync(); });
+
+    void refreshCount();
+    void sync();
+    const interval = setInterval(() => { void refreshCount(); void sync(); }, 30_000);
 
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+      delivery.dispose();
+      clearInterval(interval);
+      toastIds.forEach(id => toast.dismiss(id));
+      void supabase.removeChannel(channel);
     };
-  }, [profile]);
+  }, [profile?.id, router]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -135,6 +177,7 @@ export default function NotificationBell() {
         fetchMyNotifications(profile.id, PAGE_SIZE),
         fetchUnreadNotificationCount(profile.id),
       ]);
+      if (currentUserId.current !== profile.id) return;
       setNotifications(notifs);
       setUnreadCount(count);
 
@@ -143,7 +186,7 @@ export default function NotificationBell() {
     } catch {
       // best-effort
     } finally {
-      setLoading(false);
+      if (currentUserId.current === profile.id) setLoading(false);
     }
   }, [profile, PAGE_SIZE]);
 
@@ -159,6 +202,7 @@ export default function NotificationBell() {
         PAGE_SIZE,
         oldestNotification.created_at
       );
+      if (currentUserId.current !== profile.id) return;
 
       if (olderNotifs.length === 0) {
         setHasMore(false);
@@ -175,7 +219,7 @@ export default function NotificationBell() {
     } catch {
       // best-effort
     } finally {
-      setLoadingOlder(false);
+      if (currentUserId.current === profile.id) setLoadingOlder(false);
     }
   }, [profile, loadingOlder, hasMore, notifications, PAGE_SIZE]);
 

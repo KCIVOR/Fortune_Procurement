@@ -31,6 +31,8 @@ import type { PR1RequestType } from '@/types/pr1';
 import StepChip from '@/components/shared/StepChip';
 import ApprovalQueueTableShell from '@/components/shared/ApprovalQueueTableShell';
 import { ApprovalQueueHeaderRow, ApprovalQueueHeadCell } from '@/components/shared/ApprovalQueueTableHeader';
+import { isDirectorApprover } from '@/config/route-access';
+import DirectorPR1Requests from '@/components/approvals/DirectorPR1Requests';
 
 const db = supabase as any;
 
@@ -74,6 +76,17 @@ const STATUS_FILTER_MAP: Record<StatusFilter, ApprovalInstanceStatus[] | null> =
 };
 
 export default function PR1ApprovalsPage() {
+  const { profile, loading } = useAuth();
+  if (loading || !profile) {
+    return <AppShell title="PR1 Requests"><TableSkeleton rows={5} cols={8} /></AppShell>;
+  }
+  if (isDirectorApprover(profile.role, profile.position)) {
+    return <AppShell title="PR1 Requests"><DirectorPR1Requests profile={profile} /></AppShell>;
+  }
+  return <PR1ApprovalQueue />;
+}
+
+function PR1ApprovalQueue() {
   const { profile } = useAuth();
   const [allRows, setAllRows] = useState<PR1ApprovalRow[]>([]);
   const [loading, setLoading] = useState(true);

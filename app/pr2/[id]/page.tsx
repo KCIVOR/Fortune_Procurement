@@ -29,6 +29,7 @@ import DetailBackButton from '@/components/shared/DetailBackButton';
 import DetailHeaderLayout from '@/components/shared/DetailHeaderLayout';
 import DetailTitleRow from '@/components/shared/DetailTitleRow';
 import DetailPrintButton from '@/components/shared/DetailPrintButton';
+import { usePrintEligibility, printButtonState } from '@/hooks/use-print-eligibility';
 import DetailTableCard from '@/components/shared/DetailTableCard';
 import { PR1AttachmentsGallery } from '@/components/pr1/PR1AttachmentsSection';
 import QuoteAttachmentPills from '@/components/rfq/QuoteAttachmentPills';
@@ -134,6 +135,7 @@ export default function PR2DetailPage() {
   const { handleBack } = useBackNavigation();
 
   const [pr2, setPR2] = useState<PR2WithItems | null>(null);
+  const printCheck = usePrintEligibility('PR2', id);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [approvalDetail, setApprovalDetail] = useState<PR2ApprovalDetail | null>(null);
@@ -520,6 +522,7 @@ export default function PR2DetailPage() {
             <DetailPrintButton
               href={getPr2PrintUrl(pr2.id, pr2.request_type)}
               label="Print"
+              {...printButtonState(printCheck)}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-pq-neutral-800 hover:bg-pq-neutral-900 text-white text-sm font-semibold rounded-md transition"
             />
           </div>

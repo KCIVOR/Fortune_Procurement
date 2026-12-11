@@ -20,7 +20,7 @@ function loadTypeScriptModule(relativePath, mocks = {}) {
     },
     fileName: filename,
   });
-  const module = { exports: {} };
+  const testModule = { exports: {} };
   const localRequire = (request) => {
     if (request in mocks) return mocks[request];
     if (request === '@/config/route-access') {
@@ -31,8 +31,8 @@ function loadTypeScriptModule(relativePath, mocks = {}) {
   const script = new vm.Script(`(function (require, module, exports, __filename, __dirname) {\n${outputText}\n})`, {
     filename,
   });
-  script.runInThisContext()(localRequire, module, module.exports, filename, path.dirname(filename));
-  return module.exports;
+  script.runInThisContext()(localRequire, testModule, testModule.exports, filename, path.dirname(filename));
+  return testModule.exports;
 }
 
 const routeAccess = loadTypeScriptModule('config/route-access.ts');
@@ -144,6 +144,7 @@ const middleware = loadTypeScriptModule(
   {
     '@/config/route-access': routeAccess,
     '@/lib/supabase/middleware': createMiddlewareMock(),
+    '@/lib/print-eligibility': loadTypeScriptModule('lib/print-eligibility.ts'),
     '@/types/auth': {},
   },
 );

@@ -10,7 +10,7 @@ import type {
 import { createNotification, notifyByRole } from '@/lib/notifications';
 import { fetchRfqQuoteAttachmentsByQuoteIds } from '@/lib/canvassing';
 import type { RfqQuoteAttachment } from '@/types/canvassing';
-import { resolvePR2RequestType, resolvePR2Priority } from '@/lib/pr2-classification';
+import { resolvePR2RequestType, resolvePR2PriorityByOrigin } from '@/lib/pr2-classification';
 
 const db = supabase as any;
 
@@ -258,8 +258,9 @@ export async function fetchGRNQueuePaged(options: {
   // text match can silently resolve to the wrong row when a duplicate exists.
   // PR2-native deliveries (raw material / Planning-direct services, no
   // pr1_id) carry their own request_type/priority directly on pr2_requests —
-  // resolvePR2RequestType/resolvePR2Priority prefer that column and only
-  // fall back to the pr1 join for older goods/services rows.
+  // resolvePR2RequestType prefers that column and only falls back to the pr1
+  // join for older goods/services rows. resolvePR2PriorityByOrigin uses the
+  // live PR1 priority for linked rows and the PR2's own for native rows.
   const typeByDeliveryId: Record<string, 'goods' | 'services' | 'raw_material'> = {};
   const priorityByDeliveryId: Record<string, string> = {};
   const deliveryIds = Array.from(new Set(rawRows.map((r: any) => r.delivery_id).filter(Boolean)));
@@ -297,7 +298,7 @@ export async function fetchGRNQueuePaged(options: {
       if (!pr2) continue;
       const pr1 = pr2.pr1_id ? pr1ById[pr2.pr1_id] : null;
       typeByDeliveryId[d.id] = resolvePR2RequestType(pr2, pr1);
-      priorityByDeliveryId[d.id] = resolvePR2Priority(pr2, pr1);
+      priorityByDeliveryId[d.id] = resolvePR2PriorityByOrigin(pr2, pr1?.priority);
     }
   }
 

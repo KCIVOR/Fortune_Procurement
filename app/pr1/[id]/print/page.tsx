@@ -6,6 +6,8 @@ import { fetchPR1ById } from '@/lib/pr1';
 import { fetchPR1ApprovalSignatories } from '@/lib/approvals';
 import { latestActionForStep } from '@/lib/print-approval-signatures';
 import ApprovalStatusMark from '@/components/print/ApprovalStatusMark';
+import PrintEligibilityNotice from '@/components/print/PrintEligibilityNotice';
+import { usePrintEligibility } from '@/hooks/use-print-eligibility';
 import type { PR1WithItems, PR1WarehouseValidationSummary } from '@/types/pr1';
 import { PR1_STATUS_LABELS } from '@/types/pr1';
 import type { ApprovalActionRecord, PR1ApprovalSignatories, WorkflowStep } from '@/types/approvals';
@@ -130,9 +132,12 @@ export default function PR1PrintPage() {
   const [pr1, setPR1] = useState<PR1WithItems | null>(null);
   const [signatories, setSignatories] = useState<PR1ApprovalSignatories | null>(null);
   const [loading, setLoading] = useState(true);
+  // Item 6: nothing is loaded, shown or auto-printed until print is allowed.
+  const printCheck = usePrintEligibility('PR1', id);
+  const printAllowed = printCheck.status === 'allowed';
 
   useEffect(() => {
-    if (!id) return;
+    if (!id || !printAllowed) return;
     (async () => {
       const [prRow, sig] = await Promise.all([
         fetchPR1ById(id),
@@ -141,13 +146,18 @@ export default function PR1PrintPage() {
       setPR1(prRow);
       setSignatories(sig);
     })().finally(() => setLoading(false));
-  }, [id]);
+  }, [id, printAllowed]);
 
   useEffect(() => {
-    if (!loading && pr1) {
-      setTimeout(() => window.print(), 300);
+    if (!loading && pr1 && printAllowed) {
+      const timer = setTimeout(() => window.print(), 300);
+      return () => clearTimeout(timer);
     }
-  }, [loading, pr1]);
+  }, [loading, pr1, printAllowed]);
+
+  if (printCheck.status !== 'allowed') {
+    return <PrintEligibilityNotice state={printCheck} onRetry={printCheck.retry} />;
+  }
 
   if (loading) {
     return (
